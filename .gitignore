@@ -1,0 +1,21 @@
+# 個人データ・バックアップ・作業用フォルダをGitHub公開から完全除外
+作業用/
+移行用/
+
+# エクスポートされたバックアップJSON（manifest.json以外のJSONをすべて除外）
+*.json
+!manifest.json
+
+# アプリ標準アイコン・マップ以外の個人画像を除外
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.gif
+*.heic
+!icons/icon-192.png
+!icons/icon-512.png
+
+# OS・一時ファイル
+.DS_Store
+Thumbs.db

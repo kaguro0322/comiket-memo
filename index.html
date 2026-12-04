@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#1d4ed8">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="コミケメモ">
+  <meta name="format-detection" content="telephone=no">
+  <title>コミケ買い物メモ｜C109対応オフラインPWA</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <!-- アプリ本体（印刷時は非表示） -->
+  <div id="app" class="app-shell">
+    <!-- 共通ヘッダー -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="app-brand">
+          <span class="brand-badge">C109</span>
+          <h1 class="brand-title">コミケ買い物メモ</h1>
+        </div>
+        <div class="header-meta">
+          <span id="offline-badge" class="status-dot" title="オフライン動作状態">オフライン対応</span>
+          <span id="header-remaining" class="header-remaining">残り ¥0</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-print-pdf" type="button" class="btn-print" title="現在の絞り込み条件でPDF出力 / 印刷">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 6 2 18 2 18 9"></polyline>
+            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+            <rect x="6" y="14" width="12" height="8"></rect>
+          </svg>
+          <span>PDF / 印刷</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- メインコンテンツ -->
+    <main class="app-main">
+      <!-- ==================== 1. サークルタブ ==================== -->
+      <section id="tab-circles" class="tab-panel active" aria-label="サークル一覧">
+        <div class="toolbar-card">
+          <div class="filter-grid">
+            <label class="filter-item">
+              <span>参加日</span>
+              <select id="filter-day">
+                <option value="all">すべて</option>
+                <option value="1日目">1日目 (12/29 火)</option>
+                <option value="2日目">2日目 (12/30 水)</option>
+                <option value="3日目">3日目 (12/31 木)</option>
+              </select>
+            </label>
+            <label class="filter-item">
+              <span>ホール</span>
+              <select id="filter-hall">
+                <option value="all">すべて</option>
+                <optgroup label="C109 主要ホール">
+                  <option value="東1-3">東1〜3 (一括)</option>
+                  <option value="東1">東1</option>
+                  <option value="東2">東2</option>
+                  <option value="東3">東3</option>
+                  <option value="東7">東7</option>
+                  <option value="西1-2">西1〜2 (一括)</option>
+                  <option value="西1">西1</option>
+                  <option value="西2">西2</option>
+                  <option value="南1-2">南1〜2 (一括)</option>
+                  <option value="南1">南1</option>
+                  <option value="南2">南2</option>
+                </optgroup>
+                <optgroup label="その他ホール">
+                  <option value="東4">東4</option>
+                  <option value="東5">東5</option>
+                  <option value="東6">東6</option>
+                  <option value="東8">東8</option>
+                </optgroup>
+              </select>
+            </label>
+            <label class="filter-item">
+              <span>優先度</span>
+              <select id="filter-prio">
+                <option value="all">すべて</option>
+                <option value="S">S のみ</option>
+                <option value="A">A のみ</option>
+                <option value="B">B のみ</option>
+                <option value="C">C のみ</option>
+                <option value="SA">S + A</option>
+              </select>
+            </label>
+            <label class="filter-item">
+              <span>状態</span>
+              <select id="filter-status">
+                <option value="all">すべて</option>
+                <option value="has-unpurchased">未購入ありのみ</option>
+                <option value="completed">すべて完了済</option>
+              </select>
+            </label>
+            <label class="filter-item filter-sort">
+              <span>並び替え</span>
+              <select id="sort-circles">
+                <option value="space">スペース番号順</option>
+                <option value="prio">優先度順 (S→C)</option>
+                <option value="hall">ホール順</option>
+                <option value="day">参加日順</option>
+              </select>
+            </label>
+          </div>
+          <div class="toolbar-footer">
+            <span id="circles-count" class="count-label">0 件表示</span>
+            <div class="toolbar-footer-actions">
+              <button id="btn-reset-filters" type="button" class="btn-text">絞り込み解除</button>
+              <button id="btn-add-circle" type="button" class="btn-primary btn-sm">＋ サークル追加</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="circles-list" class="card-list"></div>
+      </section>
+
+      <!-- ==================== 2. 企業タブ ==================== -->
+      <section id="tab-corporate" class="tab-panel" aria-label="企業ブース一覧">
+        <div class="toolbar-card">
+          <div class="filter-grid filter-grid-corp">
+            <label class="filter-item">
+              <span>状態</span>
+              <select id="filter-corp-status">
+                <option value="all">すべて</option>
+                <option value="has-unpurchased">未購入ありのみ</option>
+                <option value="completed">すべて完了済</option>
+              </select>
+            </label>
+            <label class="filter-item">
+              <span>並び替え</span>
+              <select id="sort-corp">
+                <option value="boothNo">ブース番号順</option>
+                <option value="booth">ブース名順</option>
+                <option value="prio">最高優先度順</option>
+              </select>
+            </label>
+          </div>
+          <div class="toolbar-footer">
+            <span id="corp-count" class="count-label">0 件表示</span>
+            <button id="btn-add-corp" type="button" class="btn-primary btn-sm">＋ 企業ブース追加</button>
+          </div>
+        </div>
+
+        <div id="corp-list" class="card-list"></div>
+      </section>
+
+      <!-- ==================== 3. マップタブ ==================== -->
+      <section id="tab-map" class="tab-panel" aria-label="配置図マップ">
+        <div class="map-controls-card">
+          <div class="map-area-tabs" id="map-area-tabs" role="tablist">
+            <button type="button" class="area-pill active" data-group="東1-3">東1-3</button>
+            <button type="button" class="area-pill" data-group="東7">東7</button>
+            <button type="button" class="area-pill" data-group="西1-2">西1-2</button>
+            <button type="button" class="area-pill" data-group="南1-2">南1-2</button>
+            <button type="button" class="area-pill" data-group="東4-6">東4-6</button>
+            <button type="button" class="area-pill" data-group="東8">東8</button>
+          </div>
+          <div class="map-subbar">
+            <div class="map-filter-summary" id="map-filter-summary">絞り込み条件反映中</div>
+            <div class="map-action-group">
+              <div class="zoom-controls" aria-label="拡大縮小">
+                <button type="button" id="btn-map-zoom-out" class="btn-icon" title="縮小">－</button>
+                <span id="map-zoom-label" class="zoom-label">100%</span>
+                <button type="button" id="btn-map-zoom-in" class="btn-icon" title="拡大">＋</button>
+                <button type="button" id="btn-map-zoom-reset" class="btn-icon" title="リセット">↺</button>
+              </div>
+              <label class="btn-secondary btn-xs file-btn" title="このエリアのマップ画像をアップロード">
+                画像差し替え
+                <input type="file" id="input-map-upload" accept="image/*" hidden>
+              </label>
+              <button type="button" id="btn-map-reset-default" class="btn-text btn-xs hidden" title="標準C109マップに戻す">標準に戻す</button>
+            </div>
+          </div>
+          <div class="map-legend">
+            <span class="legend-item"><i class="dot prio-S"></i>S</span>
+            <span class="legend-item"><i class="dot prio-A"></i>A</span>
+            <span class="legend-item"><i class="dot prio-B"></i>B</span>
+            <span class="legend-item"><i class="dot prio-C"></i>C</span>
+            <span class="legend-sep">|</span>
+            <span class="legend-hint" id="map-pin-count">0 ピン表示中（ピンをタップで詳細）</span>
+          </div>
+        </div>
+
+        <div class="map-viewport" id="map-viewport">
+          <div class="map-stage" id="map-stage">
+            <div class="map-canvas-wrap" id="map-canvas-wrap">
+              <img id="map-image" alt="配置図マップ" draggable="false">
+              <div id="map-pins-layer" class="map-pins-layer"></div>
+            </div>
+            <div id="map-empty-state" class="map-empty-state hidden">
+              <p>このエリアにはまだマップ画像が登録されていません。</p>
+              <p class="muted-small">右上の「画像差し替え」から配置図画像を登録してください。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- マップ下部クイックリスト（未配置サークル案内など） -->
+        <div id="map-unpinned-notice" class="info-banner hidden"></div>
+      </section>
+
+      <!-- ==================== 4. 予算タブ ==================== -->
+      <section id="tab-budget" class="tab-panel" aria-label="優先度別予算集計">
+        <div class="section-header">
+          <h2>優先度別の予算サマリー</h2>
+          <p class="section-desc">サークル＋企業ブースの全商品を「商品ごとの優先度」で合算します（売り切れ・不参加は有効予算から自動除外）。</p>
+        </div>
+
+        <div id="budget-tiers" class="budget-grid"></div>
+
+        <div class="budget-breakdown-grid">
+          <div class="panel-card">
+            <h3 class="panel-title">内訳（サークル / 企業）</h3>
+            <div id="budget-source-breakdown" class="breakdown-list"></div>
+          </div>
+          <div class="panel-card">
+            <h3 class="panel-title">参加日別（サークル有効予算 / 残り）</h3>
+            <div id="budget-day-breakdown" class="breakdown-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 5. データタブ ==================== -->
+      <section id="tab-data" class="tab-panel" aria-label="データ移行・設定">
+        <div class="section-header">
+          <h2>データ移行・バックアップ</h2>
+          <p class="section-desc">PCで登録したサークル情報・画像・マップ設定を1つのJSONファイルに書き出し、iPhoneへ丸ごと移行できます。データはすべて端末内（IndexedDB）に保存されます。</p>
+        </div>
+
+        <div class="panel-card">
+          <h3 class="panel-title">現在の保存状況</h3>
+          <div id="storage-stats" class="stats-grid"></div>
+        </div>
+
+        <div class="panel-card">
+          <h3 class="panel-title">PC ⇄ iPhone データ移行（JSON）</h3>
+          <div class="data-actions">
+            <button id="btn-export-json" type="button" class="btn-primary">
+              全データを書き出す（JSON）
+            </button>
+            <label class="btn-secondary file-btn-block">
+              JSONファイルから読み込む（復元・移行）
+              <input type="file" id="input-import-json" accept="application/json,.json" hidden>
+            </label>
+          </div>
+          <p class="help-text">※ iPhoneでは「ファイル」アプリやAirDrop・iCloud Drive経由でJSONを受け取り、上のボタンから選択してください。</p>
+        </div>
+
+        <div class="panel-card">
+          <h3 class="panel-title">カスタムマップ画像管理</h3>
+          <p class="help-text">東1-3・東7・西1-2・南1-2はC109標準マップが内蔵済みです（オフライン対応）。独自の配置図画像に差し替えることもできます。</p>
+          <div id="custom-maps-list" class="custom-maps-list"></div>
+        </div>
+
+        <div class="panel-card">
+          <h3 class="panel-title">お試し・メンテナンス</h3>
+          <div class="data-actions-row">
+            <button id="btn-load-sample" type="button" class="btn-secondary">サンプルデータを追加</button>
+            <button id="btn-clear-all" type="button" class="btn-danger">全データを初期化</button>
+          </div>
+        </div>
+
+        <div class="panel-card guide-card">
+          <h3 class="panel-title">iPhone オフライン運用の手順</h3>
+          <ol class="guide-steps">
+            <li>iPhoneの <strong>Safari</strong> でこのページを開きます。</li>
+            <li>画面下部の共有ボタン（□↑）→「<strong>ホーム画面に追加</strong>」をタップします。</li>
+            <li>一度ホーム画面から起動すれば、会場内の圏外・機内モードでも全機能が使えます。</li>
+            <li>念のため「PDF / 印刷」から紙印刷・PDF保存しておくとさらに安心です。</li>
+          </ol>
+          <p class="help-text">C109内蔵マップは東京ビッグサイト 東1・2・3 / 東7 / 西1・2 / 南1・2 ホール配置を参考に作成しています。</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- 固定下部ナビゲーションバー（片手操作向け） -->
+    <nav class="bottom-nav" aria-label="メインナビゲーション">
+      <button type="button" class="nav-btn active" data-tab="circles">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>サークル</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="corporate">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 21V9h6v12"/><path d="M9 3v3"/><path d="M15 3v3"/></svg>
+        <span>企業</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="map">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+        <span>マップ</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="budget">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9 7l3 5 3-5"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="16" x2="15" y2="16"/><line x1="12" y1="12" x2="12" y2="19"/></svg>
+        <span>予算</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="data">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        <span>データ</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== サークル追加・編集モーダル ==================== -->
+  <div id="modal-circle" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-circle-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modal-circle-title">サークルを追加</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-circle" aria-label="閉じる">✕</button>
+      </div>
+      <form id="form-circle" class="modal-body">
+        <input type="hidden" id="c-id">
+
+        <div class="form-row-3">
+          <label class="field">
+            <span>参加日</span>
+            <select id="c-day" required>
+              <option value="1日目">1日目 (12/29)</option>
+              <option value="2日目">2日目 (12/30)</option>
+              <option value="3日目">3日目 (12/31)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>ホール</span>
+            <select id="c-hall" required>
+              <optgroup label="C109 主要ホール">
+                <option value="東1">東1</option>
+                <option value="東2">東2</option>
+                <option value="東3">東3</option>
+                <option value="東7">東7</option>
+                <option value="西1">西1</option>
+                <option value="西2">西2</option>
+                <option value="南1">南1</option>
+                <option value="南2">南2</option>
+              </optgroup>
+              <optgroup label="その他">
+                <option value="東4">東4</option>
+                <option value="東5">東5</option>
+                <option value="東6">東6</option>
+                <option value="東8">東8</option>
+              </optgroup>
+            </select>
+          </label>
+          <label class="field">
+            <span>サークル優先度</span>
+            <select id="c-prio" required>
+              <option value="S">S（最優先）</option>
+              <option value="A" selected>A（優先）</option>
+              <option value="B">B（通常）</option>
+              <option value="C">C（余裕があれば）</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="form-row-2">
+          <label class="field">
+            <span>配置スペース <small>例: ア-01a, W-40a, あ-12b</small></span>
+            <input type="text" id="c-space" placeholder="ア-01a" required autocomplete="off">
+          </label>
+          <label class="field">
+            <span>サークル名</span>
+            <input type="text" id="c-name" placeholder="サークル名を入力" required autocomplete="off">
+          </label>
+        </div>
+
+        <label class="field">
+          <span>作家名 / ペンネーム</span>
+          <input type="text" id="c-author" placeholder="作家名（任意）" autocomplete="off">
+        </label>
+
+        <div class="form-row-2">
+          <label class="field">
+            <span>X (旧Twitter) URL</span>
+            <input type="url" id="c-xurl" placeholder="https://x.com/..." autocomplete="off">
+          </label>
+          <label class="field">
+            <span>メロンブックス URL</span>
+            <input type="url" id="c-melonurl" placeholder="https://www.melonbooks.co.jp/..." autocomplete="off">
+          </label>
+        </div>
+
+        <label class="field">
+          <span>自由記述メモ</span>
+          <textarea id="c-memo" rows="2" placeholder="購入制限・会場限定特典・並ぶタイミングなど"></textarea>
+        </label>
+
+        <!-- 画像登録エリア -->
+        <div class="form-section">
+          <div class="form-section-head">
+            <h3>画像（自動圧縮して端末保存）</h3>
+          </div>
+          <div class="image-upload-grid">
+            <div class="upload-box">
+              <span class="upload-label">サークルカット（1枚）</span>
+              <div id="c-cut-preview" class="cut-preview-box">
+                <span class="muted-small">未登録</span>
+              </div>
+              <div class="upload-btns">
+                <label class="btn-secondary btn-xs file-btn">
+                  画像を選択
+                  <input type="file" id="c-cut-input" accept="image/*" hidden>
+                </label>
+                <button type="button" id="c-cut-remove" class="btn-text btn-xs hidden">削除</button>
+              </div>
+            </div>
+
+            <div class="upload-box">
+              <span class="upload-label">お品書き画像（複数可）</span>
+              <div id="c-menus-preview" class="menus-preview-grid"></div>
+              <div class="upload-btns">
+                <label class="btn-secondary btn-xs file-btn">
+                  ＋ 画像を追加（複数選択可）
+                  <input type="file" id="c-menus-input" accept="image/*" multiple hidden>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- マップピン位置登録エリア -->
+        <div class="form-section">
+          <div class="form-section-head">
+            <h3>マップピン位置</h3>
+            <div class="pin-tools">
+              <select id="c-pin-group" aria-label="マップエリア">
+                <option value="東1-3">東1-3</option>
+                <option value="東7">東7</option>
+                <option value="西1-2">西1-2</option>
+                <option value="南1-2">南1-2</option>
+                <option value="東4-6">東4-6</option>
+                <option value="東8">東8</option>
+              </select>
+              <button type="button" id="btn-auto-pin" class="btn-secondary btn-xs" title="C109配置図からスペース番号の位置を自動計算">スペースから自動配置</button>
+              <button type="button" id="btn-clear-pin" class="btn-text btn-xs">ピン解除</button>
+            </div>
+          </div>
+          <p class="help-text" id="c-pin-status">マップ上をタップしてピン位置を指定してください。</p>
+          <div class="picker-map-toolbar">
+            <button type="button" id="btn-picker-zoom-out" class="btn-icon btn-xs">－</button>
+            <span id="picker-zoom-label" class="zoom-label">100%</span>
+            <button type="button" id="btn-picker-zoom-in" class="btn-icon btn-xs">＋</button>
+            <span class="muted-small">拡大してタップすると正確に置けます</span>
+          </div>
+          <div id="picker-map-viewport" class="picker-map-viewport">
+            <div id="picker-map-wrap" class="picker-map-wrap">
+              <img id="picker-map-img" alt="ピン設定マップ" draggable="false">
+              <div id="picker-pin-marker" class="picker-pin-marker hidden"></div>
+            </div>
+            <div id="picker-map-empty" class="map-empty-state hidden">
+              このエリアのマップ画像が未登録です（マップタブから登録できます）。
+            </div>
+          </div>
+        </div>
+
+        <!-- 欲しいものリスト -->
+        <div class="form-section">
+          <div class="form-section-head">
+            <h3>欲しいものリスト</h3>
+            <button type="button" id="btn-add-circle-item" class="btn-secondary btn-xs">＋ 商品を追加</button>
+          </div>
+          <div id="c-items-container" class="items-editor-list"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-delete-circle" class="btn-danger hidden">削除</button>
+          <div class="modal-footer-right">
+            <button type="button" class="btn-secondary" data-close-modal="modal-circle">キャンセル</button>
+            <button type="submit" class="btn-primary">保存する</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 企業ブース追加・編集モーダル ==================== -->
+  <div id="modal-corp" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-corp-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modal-corp-title">企業ブースを追加</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-corp" aria-label="閉じる">✕</button>
+      </div>
+      <form id="form-corp" class="modal-body">
+        <input type="hidden" id="cp-id">
+
+        <div class="form-row-2">
+          <label class="field">
+            <span>ブース番号</span>
+            <input type="text" id="cp-boothNo" placeholder="例: 1234 / 南311" required autocomplete="off">
+          </label>
+          <label class="field">
+            <span>ブース名</span>
+            <input type="text" id="cp-booth" placeholder="企業・出展名" required autocomplete="off">
+          </label>
+        </div>
+
+        <label class="field">
+          <span>URL（公式サイト・X等）</span>
+          <input type="url" id="cp-url" placeholder="https://..." autocomplete="off">
+        </label>
+
+        <label class="field">
+          <span>自由記述メモ</span>
+          <textarea id="cp-memo" rows="2" placeholder="整理券情報・購入上限・優先時間帯など"></textarea>
+        </label>
+
+        <div class="form-section">
+          <div class="form-section-head">
+            <h3>お品書き・商品情報画像（複数可）</h3>
+            <label class="btn-secondary btn-xs file-btn">
+              ＋ 画像を追加
+              <input type="file" id="cp-menus-input" accept="image/*" multiple hidden>
+            </label>
+          </div>
+          <div id="cp-menus-preview" class="menus-preview-grid"></div>
+        </div>
+
+        <div class="form-section">
+          <div class="form-section-head">
+            <h3>欲しいものリスト</h3>
+            <button type="button" id="btn-add-corp-item" class="btn-secondary btn-xs">＋ 商品を追加</button>
+          </div>
+          <div id="cp-items-container" class="items-editor-list"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-delete-corp" class="btn-danger hidden">削除</button>
+          <div class="modal-footer-right">
+            <button type="button" class="btn-secondary" data-close-modal="modal-corp">キャンセル</button>
+            <button type="submit" class="btn-primary">保存する</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== マップピン詳細ポップアップ ==================== -->
+  <div id="modal-pin-detail" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet modal-sheet-compact">
+      <div class="modal-header">
+        <h2 id="pin-detail-title">サークル詳細</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-pin-detail" aria-label="閉じる">✕</button>
+      </div>
+      <div id="pin-detail-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 画像拡大ライトボックス ==================== -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="画像拡大表示">
+    <div class="lightbox-bar">
+      <span id="lightbox-caption" class="lightbox-caption"></span>
+      <div class="lightbox-bar-actions">
+        <button type="button" id="lightbox-prev" class="lightbox-nav hidden" aria-label="前の画像">◀</button>
+        <button type="button" id="lightbox-next" class="lightbox-nav hidden" aria-label="次の画像">▶</button>
+        <button type="button" id="lightbox-close" class="lightbox-close" aria-label="閉じる">✕</button>
+      </div>
+    </div>
+    <div id="lightbox-stage" class="lightbox-stage">
+      <img id="lightbox-img" alt="拡大画像">
+    </div>
+  </div>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
+  <div id="print-area" class="print-only" aria-hidden="true"></div>
+
+  <script src="./maps/c109-spaces.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
