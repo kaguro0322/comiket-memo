@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.3.0">
+  <link rel="stylesheet" href="./style.css?v=2.4.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.3</span>
+          <span class="brand-badge">C109 v2.4</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -221,6 +221,12 @@
             <button type="button" class="area-pill" data-group="南1-2">南1-2</button>
             <button type="button" class="area-pill area-pill-corp" data-group="企業 西3-4">企業 西3-4</button>
             <button type="button" class="area-pill area-pill-corp" data-group="企業 南3-4">企業 南3-4</button>
+          </div>
+          <div class="map-day-bar" id="map-day-tabs" role="tablist" aria-label="参加日切り替え">
+            <button type="button" class="day-pill active" data-day="all">全日程</button>
+            <button type="button" class="day-pill" data-day="1日目">1日目<small>12/29</small></button>
+            <button type="button" class="day-pill" data-day="2日目">2日目<small>12/30</small></button>
+            <button type="button" class="day-pill" data-day="3日目">3日目<small>12/31</small></button>
           </div>
           <div class="map-subbar">
             <div class="map-zone-chips" id="map-zone-chips" aria-label="ホール区間ジャンプ"></div>
@@ -652,7 +658,7 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./maps/c109-mapdata.js?v=2.3.0"></script>
-  <script src="./app.js?v=2.3.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.4.0"></script>
+  <script src="./app.js?v=2.4.0"></script>
 </body>
 </html>
