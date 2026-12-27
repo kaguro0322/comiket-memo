@@ -27,7 +27,7 @@
     absent: '不参加'
   };
 
-  const MAP_GROUPS = ['東1-3', '東7', '西1-2', '南1-2', '企業 西3-4', '企業 南3-4', '東4-6', '東8'];
+  const MAP_GROUPS = ['東1-3', '東7', '西1-2', '南1-2', '企業 西3-4', '企業 南3-4'];
 
   const HALL_TO_GROUP = {
     '東1': '東1-3', '東2': '東1-3', '東3': '東1-3',
@@ -3120,7 +3120,17 @@
   /* ==================== Service Worker 登録 ==================== */
   function registerSW() {
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('./sw.js').catch((err) => {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !reloaded) {
+          reloaded = true;
+          location.reload();
+        }
+      });
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+        reg.update().catch(() => {});
+      }).catch((err) => {
         console.warn('ServiceWorker registration failed:', err);
       });
     }
