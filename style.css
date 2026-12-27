@@ -206,7 +206,7 @@ button, input, select, textarea {
   right: 0;
   z-index: 100;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   height: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0px);
   background: rgba(255, 255, 255, 0.96);
@@ -221,14 +221,14 @@ button, input, select, textarea {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   border: none;
   background: transparent;
   color: var(--ink-light);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   cursor: pointer;
-  padding: 4px 2px;
+  padding: 4px 1px;
   transition: color 0.15s;
 }
 
@@ -779,6 +779,205 @@ button, input, select, textarea {
   font-size: 12px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* ==================== Checklist-Only Tab ==================== */
+.checklist-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.checklist-seg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.seg-group {
+  display: inline-flex;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.seg-btn.active {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.cl-hide-done-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--surface-alt);
+  border: 1px solid var(--border-strong);
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cl-hide-done-toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+  margin: 0;
+}
+
+.checklist-filter-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.checklist-filter-row select {
+  width: 100%;
+  padding: 6px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface-alt);
+  font-size: 12.5px;
+  font-weight: 600;
+  min-height: 33px;
+}
+
+.cl-progress-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cl-progress-meta strong {
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.checklist-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cl-group-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+
+.cl-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.cl-group-head.is-corp {
+  background: #eef2ff;
+}
+
+.cl-group-space {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #dbeafe;
+  color: #1e3a8a;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.cl-group-head.is-corp .cl-group-space {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
+.cl-group-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-group-map-btn {
+  border: 1px solid #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cl-items-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.cl-item-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.cl-item-row:last-child {
+  border-bottom: none;
+}
+
+.cl-item-row.status-purchased {
+  background: #f0fdf4;
+}
+
+.cl-item-row.status-soldout {
+  background: #fff1f2;
+}
+
+.cl-item-row.status-absent {
+  background: #f8fafc;
+  opacity: 0.72;
+}
+
+.cl-item-row.status-purchased .wish-name,
+.cl-item-row.status-soldout .wish-name,
+.cl-item-row.status-absent .wish-name {
+  text-decoration: line-through;
+  color: var(--ink-light);
+}
+
+.cl-item-row.status-soldout .wish-price,
+.cl-item-row.status-absent .wish-price {
+  text-decoration: line-through;
+  color: var(--ink-light);
 }
 
 /* ==================== Map Tab ==================== */
