@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=2.2.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109</span>
+          <span class="brand-badge">C109 v2.2</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -162,8 +162,6 @@
             <button type="button" class="area-pill" data-group="南1-2">南1-2</button>
             <button type="button" class="area-pill area-pill-corp" data-group="企業 西3-4">企業 西3-4</button>
             <button type="button" class="area-pill area-pill-corp" data-group="企業 南3-4">企業 南3-4</button>
-            <button type="button" class="area-pill" data-group="東4-6">東4-6</button>
-            <button type="button" class="area-pill" data-group="東8">東8</button>
           </div>
           <div class="map-subbar">
             <div class="map-zone-chips" id="map-zone-chips" aria-label="ホール区間ジャンプ"></div>
@@ -591,7 +589,7 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./maps/c109-mapdata.js"></script>
-  <script src="./app.js"></script>
+  <script src="./maps/c109-mapdata.js?v=2.2.0"></script>
+  <script src="./app.js?v=2.2.0"></script>
 </body>
 </html>
