@@ -1,4 +1,4 @@
-const CACHE_NAME = 'comiket-memo-v1.0.0';
+const CACHE_NAME = 'comiket-memo-v2.1.0';
 
 const PRECACHE_ASSETS = [
   './',
@@ -9,11 +9,7 @@ const PRECACHE_ASSETS = [
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
-  './maps/c109-spaces.js',
-  './maps/east123.svg',
-  './maps/east7.svg',
-  './maps/west12.svg',
-  './maps/south12.svg'
+  './maps/c109-mapdata.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -43,7 +39,6 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Navigation requests: serve cached index.html offline reliably
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -57,7 +52,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell & static assets: Cache-first with background refresh when online
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)
