@@ -1583,6 +1583,15 @@
     const isCorpMap = isCorporateMapGroup(group);
     resetBtn.classList.toggle('hidden', !(isCustom && hasData));
 
+    // 日程切替バー（サークルマップで表示・企業マップは全日程共通のため非表示）
+    const dayBar = $('map-day-tabs');
+    if (dayBar) {
+      dayBar.classList.toggle('hidden', isCorpMap);
+      dayBar.querySelectorAll('.day-pill').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.day === state.filters.day);
+      });
+    }
+
     if (isCorpMap) {
       const cf = state.corpFilters.status;
       $('map-filter-summary').textContent = cf === 'has-unpurchased'
@@ -2885,7 +2894,17 @@
     });
     $('btn-add-corp').addEventListener('click', () => openCorpModal(null));
 
-    // マップエリア切替＆ズーム＆画像差替
+    // マップエリア切替＆日程切替＆ズーム＆画像差替
+    $('map-day-tabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('.day-pill');
+      if (!btn) return;
+      state.filters.day = btn.dataset.day;
+      $('filter-day').value = state.filters.day;
+      state.focusedSeatKey = null;
+      renderCirclesTab();
+      renderMapTab();
+    });
+
     $('map-area-tabs').addEventListener('click', (e) => {
       const btn = e.target.closest('.area-pill');
       if (!btn) return;
@@ -3016,6 +3035,11 @@
         const resolved = resolveCircleSeat(c);
         const targetGroup = (resolved && resolved.group) || (c.pin && c.pin.group) || HALL_TO_GROUP[c.hall];
         if (targetGroup) {
+          if (state.filters.day !== 'all' && c.day && state.filters.day !== c.day) {
+            state.filters.day = c.day;
+            $('filter-day').value = c.day;
+            renderCirclesTab();
+          }
           state.activeMapGroup = targetGroup;
           state.activeTab = 'map';
           state.focusedSeatKey = resolved ? `${resolved.block}:${resolved.num}` : null;
