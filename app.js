@@ -4,8 +4,16 @@
   /* ==================== 定数・マスター定義 ==================== */
   const DB_NAME = 'comiket_memo_db';
   const DB_VERSION = 1;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
 
   const PRIO_ORDER = { S: 0, A: 1, B: 2, C: 3 };
+  const PRIO_COLORS = {
+    S: { fill: '#dc2626', stroke: '#7f1d1d' },
+    A: { fill: '#f97316', stroke: '#9a3412' },
+    B: { fill: '#10b981', stroke: '#065f46' },
+    C: { fill: '#64748b', stroke: '#1e293b' }
+  };
+
   const HALL_ORDER = [
     '東1', '東2', '東3', '東4', '東5', '東6', '東7', '東8',
     '西1', '西2', '南1', '南2'
@@ -19,7 +27,7 @@
     absent: '不参加'
   };
 
-  const MAP_GROUPS = ['東1-3', '東7', '西1-2', '南1-2', '東4-6', '東8'];
+  const MAP_GROUPS = ['東1-3', '東7', '西1-2', '南1-2', '企業 西3-4', '企業 南3-4', '東4-6', '東8'];
 
   const HALL_TO_GROUP = {
     '東1': '東1-3', '東2': '東1-3', '東3': '東1-3',
@@ -39,15 +47,31 @@
     '南1-2': ['南1', '南2']
   };
 
+  /* ==================== C109 データインデックス構築 ==================== */
+  // seatIndex[group]["block:num"] = desk ([x, y, w, h, block, num, isWall])
+  const seatIndex = {};
+  (function buildSeatIndex() {
+    const allData = window.C109_MAP_DATA || {};
+    for (const [group, data] of Object.entries(allData)) {
+      const idx = {};
+      for (const d of data.desks || []) {
+        idx[`${d[4]}:${d[5]}`] = d;
+      }
+      seatIndex[group] = idx;
+    }
+  })();
+
   /* ==================== アプリ状態 ==================== */
   const state = {
     circles: [],
     corporate: [],
-    maps: {}, // { [group]: dataUrl }
+    maps: {}, // カスタム差し替え画像のみ { [group]: dataUrl }
     activeTab: 'circles',
     activeMapGroup: '東1-3',
-    mapZoom: 1,
-    pickerZoom: 1,
+    activeZoneId: 'all',
+    focusedSeatKey: null,
+    selectedEmptyDesk: null, // { group, block, num, hall }
+    imgMapZoom: 1,
     filters: {
       day: 'all',
       hall: 'all',
@@ -61,15 +85,14 @@
     }
   };
 
-  // モーダル編集用の一時ドラフト
   const editDraft = {
     circleCut: '',
     circleMenus: [],
-    circlePin: null, // { group, x, y }
+    circleSeat: null, // { group, block, num }
+    circlePin: null,  // { group, x, y }（カスタム画像・互換用）
     corpMenus: []
   };
 
-  // ライトボックス状態
   const lightboxState = {
     images: [],
     index: 0,
@@ -78,6 +101,9 @@
 
   let dbInstance = null;
   let toastTimer = null;
+  let mainMapViewer = null;
+  let pickerMapViewer = null;
+  let pickerActiveZoneId = 'all';
 
   /* ==================== ユーティリティ ==================== */
   const $ = (id) => document.getElementById(id);
@@ -93,12 +119,9 @@
 
   function safeUrl(raw) {
     if (!raw) return '';
-    const trimmed = String(raw).trim();
     try {
-      const u = new URL(trimmed);
-      if (u.protocol === 'http:' || u.protocol === 'https:') {
-        return u.href;
-      }
+      const u = new URL(String(raw).trim());
+      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
     } catch {
       return '';
     }
@@ -114,24 +137,11 @@
     el.textContent = msg;
     el.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      el.classList.add('hidden');
-    }, duration);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), duration);
   }
 
   function newId(prefix) {
     return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  }
-
-  function getMapSource(group) {
-    if (state.maps[group]) {
-      return { src: state.maps[group], isCustom: true };
-    }
-    const builtin = window.C109_MAPS && window.C109_MAPS[group];
-    if (builtin && builtin.file) {
-      return { src: builtin.file, isCustom: false };
-    }
-    return { src: null, isCustom: false };
   }
 
   function normalizeHalfWidth(str) {
@@ -141,31 +151,150 @@
       .trim();
   }
 
-  function lookupC109Pin(spaceStr, preferredGroup) {
-    if (!window.C109_SPACES || !spaceStr) return null;
+  function hasBuiltinMapData(group) {
+    return Boolean(window.C109_MAP_DATA && window.C109_MAP_DATA[group]);
+  }
+
+  function isUsingDataMap(group) {
+    return !state.maps[group] && hasBuiltinMapData(group);
+  }
+
+  function deskToPercent(group, desk) {
+    const data = window.C109_MAP_DATA && window.C109_MAP_DATA[group];
+    if (!data || !desk) return null;
+    const [vx, vy, vw, vh] = data.vb;
+    const cx = desk[0] + desk[2] / 2;
+    const cy = desk[1] + desk[3] / 2;
+    return {
+      group,
+      x: Math.round(((cx - vx) / vw) * 1000) / 10,
+      y: Math.round(((cy - vy) / vh) * 1000) / 10
+    };
+  }
+
+  function inferHallFromDesk(group, desk) {
+    if (!desk) return (GROUP_HALLS[group] && GROUP_HALLS[group][0]) || '東1';
+    const cx = desk[0] + desk[2] / 2;
+    if (group === '東1-3') {
+      if (cx > 3494) return '東1';
+      if (cx > 1670) return '東2';
+      return '東3';
+    }
+    if (group === '東7') return '東7';
+    if (group === '西1-2') return cx < 2986 ? '西1' : '西2';
+    if (group === '南1-2') return cx > 1765 ? '南1' : '南2';
+    return (GROUP_HALLS[group] && GROUP_HALLS[group][0]) || '東1';
+  }
+
+  function lookupC109Seat(spaceStr, preferredGroup) {
+    if (!window.C109_MAP_DATA || !spaceStr) return null;
     const norm = normalizeHalfWidth(spaceStr);
-    // 例: "ア-01a", "W40a", "あ-12ab", "東1 ア-01a"
     const match = norm.match(/([ァ-ヶーぁ-んA-Za-z])\s*-?\s*0*(\d{1,2})/);
     if (!match) return null;
-    const block = match[1];
-    const num = String(parseInt(match[2], 10));
+    const rawBlock = match[1];
+    const num = parseInt(match[2], 10);
 
-    const tryGroups = preferredGroup
-      ? [preferredGroup, ...Object.keys(window.C109_SPACES).filter((g) => g !== preferredGroup)]
-      : Object.keys(window.C109_SPACES);
+    const groups = preferredGroup && seatIndex[preferredGroup]
+      ? [preferredGroup, ...Object.keys(seatIndex).filter((g) => g !== preferredGroup)]
+      : Object.keys(seatIndex);
 
-    for (const g of tryGroups) {
-      const grpMap = window.C109_SPACES[g];
-      if (!grpMap) continue;
-      const blockMap = grpMap[block]
-        || (g === '東7' ? grpMap[block.toUpperCase()] : null)
-        || (g === '南1-2' ? grpMap[block.toLowerCase()] : null);
-      if (blockMap && blockMap[num]) {
-        const [x, y] = blockMap[num];
-        return { group: g, x, y };
+    for (const g of groups) {
+      const idx = seatIndex[g];
+      if (!idx) continue;
+      const candidates = [rawBlock];
+      if (g === '東7') candidates.push(rawBlock.toUpperCase());
+      if (g === '南1-2') candidates.push(rawBlock.toLowerCase());
+      for (const blk of candidates) {
+        const desk = idx[`${blk}:${num}`];
+        if (desk) {
+          return {
+            group: g,
+            block: blk,
+            num,
+            desk,
+            pin: deskToPercent(g, desk)
+          };
+        }
       }
     }
     return null;
+  }
+
+  function findNearestDesk(group, xPct, yPct) {
+    const data = window.C109_MAP_DATA && window.C109_MAP_DATA[group];
+    if (!data) return null;
+    const [vx, vy, vw, vh] = data.vb;
+    const tx = vx + (xPct / 100) * vw;
+    const ty = vy + (yPct / 100) * vh;
+    let best = null;
+    let bestDist = Infinity;
+    for (const d of data.desks) {
+      const dist = Math.hypot((d[0] + d[2] / 2) - tx, (d[1] + d[3] / 2) - ty);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = d;
+      }
+    }
+    return best ? { group, block: best[4], num: best[5], desk: best } : null;
+  }
+
+  // サークルが対応するC109データ上の席（group, block, num, desk）を解決
+  function resolveCircleSeat(c) {
+    if (c.seat && c.seat.group && c.seat.block && c.seat.num) {
+      const d = seatIndex[c.seat.group] && seatIndex[c.seat.group][`${c.seat.block}:${c.seat.num}`];
+      if (d) return { group: c.seat.group, block: c.seat.block, num: Number(c.seat.num), desk: d };
+    }
+    const inferredGroup = (c.pin && c.pin.group) || HALL_TO_GROUP[c.hall] || null;
+    const fromSpace = lookupC109Seat(c.space, inferredGroup);
+    if (fromSpace) return fromSpace;
+    if (c.pin && c.pin.group && typeof c.pin.x === 'number' && typeof c.pin.y === 'number') {
+      return findNearestDesk(c.pin.group, c.pin.x, c.pin.y);
+    }
+    return null;
+  }
+
+  function isCorporateMapGroup(group) {
+    return Boolean(window.C109_MAP_DATA && window.C109_MAP_DATA[group] && window.C109_MAP_DATA[group].isCorporate);
+  }
+
+  function extractCorpBoothKey(boothNo) {
+    const norm = normalizeHalfWidth(boothNo);
+    const m = norm.match(/\d{3,4}/);
+    return m ? m[0] : '';
+  }
+
+  function resolveCorpBooth(cp) {
+    const keyNum = extractCorpBoothKey(cp && cp.boothNo);
+    if (!keyNum || !window.C109_CORP_DIRECTORY) return null;
+    const info = window.C109_CORP_DIRECTORY[keyNum];
+    if (!info) return null;
+    const desk = seatIndex[info.group] && seatIndex[info.group][`企:${Number(keyNum)}`];
+    if (!desk) return null;
+    return { group: info.group, hall: info.hall, num: Number(keyNum), officialName: info.name, desk };
+  }
+
+  function getCorpTopPrio(items) {
+    let bestRank = 9;
+    let best = 'B';
+    for (const it of items || []) {
+      const r = PRIO_ORDER[it.prio] ?? 3;
+      if (r < bestRank) {
+        bestRank = r;
+        best = it.prio || 'B';
+      }
+    }
+    return best;
+  }
+
+  function shortenCorpLabel(name, maxChars) {
+    const s = String(name || '').replace(/株式会社/g, '').trim();
+    if (s.length <= maxChars) return s;
+    return s.slice(0, Math.max(2, maxChars - 1)) + '…';
+  }
+
+  function formatSpaceNum(block, num) {
+    if (block === '企') return `No.${num}`;
+    return `${block}-${String(num).padStart(2, '0')}`;
   }
 
   /* ==================== IndexedDB 層 ==================== */
@@ -175,15 +304,9 @@
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = (e) => {
         const db = e.target.result;
-        if (!db.objectStoreNames.contains('circles')) {
-          db.createObjectStore('circles', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('corporate')) {
-          db.createObjectStore('corporate', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('maps')) {
-          db.createObjectStore('maps', { keyPath: 'group' });
-        }
+        if (!db.objectStoreNames.contains('circles')) db.createObjectStore('circles', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('corporate')) db.createObjectStore('corporate', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('maps')) db.createObjectStore('maps', { keyPath: 'group' });
       };
       req.onsuccess = (e) => {
         dbInstance = e.target.result;
@@ -258,9 +381,7 @@
     state.corporate = corporate;
     state.maps = {};
     for (const row of mapRows) {
-      if (row && row.group && row.dataUrl) {
-        state.maps[row.group] = row.dataUrl;
-      }
+      if (row && row.group && row.dataUrl) state.maps[row.group] = row.dataUrl;
     }
   }
 
@@ -274,10 +395,7 @@
         img.onerror = () => reject(new Error('画像フォーマットの解析に失敗しました'));
         img.onload = () => {
           let { naturalWidth: w, naturalHeight: h } = img;
-          if (!w || !h) {
-            resolve(reader.result);
-            return;
-          }
+          if (!w || !h) { resolve(reader.result); return; }
           if (w > maxDim || h > maxDim) {
             const ratio = Math.min(maxDim / w, maxDim / h);
             w = Math.max(1, Math.round(w * ratio));
@@ -300,6 +418,475 @@
       };
       reader.readAsDataURL(file);
     });
+  }
+
+  /* ==================== データ駆動 SVG マップコントローラー ==================== */
+  function createSvgMapViewer(containerEl, { onDeskTap, onZoomChange }) {
+    let currentGroup = null;
+    let baseVb = [0, 0, 1000, 1000];
+    let curVb = [0, 0, 1000, 1000];
+    let svgEl = null;
+    let deskRects = new Map(); // "block:num" -> SVGRectElement
+    let highlightLayer = null;
+    let paintedKeys = new Set();
+
+    // Pointer / touch gesture state
+    const activePointers = new Map();
+    let dragStart = null;
+    let pinchStart = null;
+    let lastTapTime = 0;
+
+    function clampViewBox(vb) {
+      let [x, y, w, h] = vb;
+      const minW = baseVb[2] / 12;
+      const maxW = baseVb[2] * 1.05;
+      if (w < minW) {
+        const s = minW / w;
+        x -= (minW - w) / 2;
+        y -= (h * s - h) / 2;
+        w = minW;
+        h *= s;
+      } else if (w > maxW) {
+        const s = maxW / w;
+        x -= (maxW - w) / 2;
+        y -= (h * s - h) / 2;
+        w = maxW;
+        h *= s;
+      }
+      // Keep camera tightly framed over the hall map without huge blank margins
+      const maxX = baseVb[0] + baseVb[2] - w;
+      const maxY = baseVb[1] + baseVb[3] - h;
+      if (w >= baseVb[2]) {
+        x = baseVb[0] - (w - baseVb[2]) / 2;
+      } else {
+        x = Math.max(baseVb[0] - w * 0.08, Math.min(maxX + w * 0.08, x));
+      }
+      if (h >= baseVb[3]) {
+        y = baseVb[1] - (h - baseVb[3]) / 2;
+      } else {
+        y = Math.max(baseVb[1] - h * 0.08, Math.min(maxY + h * 0.08, y));
+      }
+      return [x, y, w, h];
+    }
+
+    function fitBoxToAspect(vb) {
+      const rect = containerEl.getBoundingClientRect();
+      if (!rect.width || !rect.height) return vb;
+      const aspect = rect.width / rect.height;
+      let [x, y, w, h] = vb;
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      if (w / h > aspect) {
+        h = w / aspect;
+      } else {
+        w = h * aspect;
+      }
+      return [cx - w / 2, cy - h / 2, w, h];
+    }
+
+    function applyViewBox(vb) {
+      curVb = clampViewBox(vb);
+      if (svgEl) {
+        svgEl.setAttribute('viewBox', `${curVb[0].toFixed(1)} ${curVb[1].toFixed(1)} ${curVb[2].toFixed(1)} ${curVb[3].toFixed(1)}`);
+      }
+      if (onZoomChange) onZoomChange(getZoomPercent());
+    }
+
+    function getZoomPercent() {
+      if (!baseVb[2] || !baseVb[3] || !curVb[2] || !curVb[3]) return 100;
+      const rect = containerEl.getBoundingClientRect();
+      if (rect.width && rect.height) {
+        const baseScale = Math.min(rect.width / baseVb[2], rect.height / baseVb[3]);
+        const curScale = Math.min(rect.width / curVb[2], rect.height / curVb[3]);
+        return Math.max(100, Math.round((curScale / baseScale) * 100));
+      }
+      return Math.round((baseVb[2] / curVb[2]) * 100);
+    }
+
+    function clientToSvg(clientX, clientY) {
+      const rect = containerEl.getBoundingClientRect();
+      if (!rect.width || !rect.height) return [curVb[0], curVb[1]];
+      // SVG preserveAspectRatio="xMidYMid meet" 補正
+      const scale = Math.min(rect.width / curVb[2], rect.height / curVb[3]);
+      const renderedW = curVb[2] * scale;
+      const renderedH = curVb[3] * scale;
+      const offsetX = rect.left + (rect.width - renderedW) / 2;
+      const offsetY = rect.top + (rect.height - renderedH) / 2;
+      return [
+        curVb[0] + (clientX - offsetX) / scale,
+        curVb[1] + (clientY - offsetY) / scale
+      ];
+    }
+
+    function zoomAt(factor, clientX, clientY) {
+      const rect = containerEl.getBoundingClientRect();
+      const cx = clientX ?? (rect.left + rect.width / 2);
+      const cy = clientY ?? (rect.top + rect.height / 2);
+      const [sx, sy] = clientToSvg(cx, cy);
+      const newW = curVb[2] / factor;
+      const newH = curVb[3] / factor;
+      const rx = (sx - curVb[0]) / curVb[2];
+      const ry = (sy - curVb[1]) / curVb[3];
+      applyViewBox([sx - rx * newW, sy - ry * newH, newW, newH]);
+    }
+
+    function buildGroupSvg(group) {
+      const data = window.C109_MAP_DATA && window.C109_MAP_DATA[group];
+      if (!data) {
+        containerEl.innerHTML = '';
+        svgEl = null;
+        deskRects.clear();
+        highlightLayer = null;
+        currentGroup = null;
+        return false;
+      }
+
+      currentGroup = group;
+      baseVb = [...data.vb];
+      curVb = [...data.vb];
+      deskRects = new Map();
+      paintedKeys = new Set();
+
+      const [vx, vy, vw, vh] = data.vb;
+      const hallTitleFs = Math.round(Math.min(vw, vh) * 0.028);
+
+      const parts = [];
+      parts.push(`<svg class="cm-svg" xmlns="${SVG_NS}" viewBox="${vx} ${vy} ${vw} ${vh}" preserveAspectRatio="xMidYMid meet">`);
+      parts.push(`<rect class="cm-bg" x="${vx}" y="${vy}" width="${vw}" height="${vh}"/>`);
+
+      if (data.gy && data.gy.length) {
+        parts.push('<g class="cm-gy">' + data.gy.map((d) => `<path d="${d}"/>`).join('') + '</g>');
+      }
+      if (data.ln && data.ln.length) {
+        parts.push('<g class="cm-ln">' + data.ln.map(([sw, d]) => `<path d="${d}" stroke-width="${sw}"/>`).join('') + '</g>');
+      }
+      if (data.dk && data.dk.length) {
+        parts.push('<g class="cm-dk">' + data.dk.map((d) => `<path d="${d}"/>`).join('') + '</g>');
+      }
+      if (data.hallLabels && data.hallLabels.length) {
+        parts.push('<g>' + data.hallLabels.map((hl) =>
+          `<text class="cm-hall-label" x="${hl.x}" y="${hl.y}" font-size="${hallTitleFs}">${esc(hl.text)}</text>`
+        ).join('') + '</g>');
+      }
+
+      // Desks / Corporate Booths (clickable vector seats!)
+      parts.push('<g class="cm-desks">');
+      for (const d of data.desks) {
+        const [x, y, w, h, blk, num, isWall] = d;
+        const extraCls = data.isCorporate ? ' cm-corp-booth' : (isWall ? ' is-wall' : '');
+        parts.push(`<rect class="cm-desk${extraCls}" data-block="${esc(blk)}" data-num="${num}" x="${x}" y="${y}" width="${w}" height="${h}" rx="${data.isCorporate ? 6 : 0}"/>`);
+      }
+      parts.push('</g>');
+
+      // Desk space numbers (& short exhibitor names for corporate booths!)
+      parts.push('<g class="cm-nums">');
+      for (const d of data.desks) {
+        const [x, y, w, h, , num, , corpName] = d;
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+        if (data.isCorporate) {
+          const numFs = Math.max(13, Math.min(w * 0.27, h * 0.36, 30)).toFixed(1);
+          const showName = corpName && w >= 80 && h >= 58;
+          if (showName) {
+            const nameFs = Math.max(11, Math.min(w * 0.13, h * 0.22, 22)).toFixed(1);
+            const maxChars = Math.max(4, Math.floor(w / (Number(nameFs) * 1.05)));
+            parts.push(`<text class="cm-desk-num" x="${cx.toFixed(1)}" y="${(cy - h * 0.18).toFixed(1)}" font-size="${numFs}">${num}</text>`);
+            parts.push(`<text class="cm-corp-name" x="${cx.toFixed(1)}" y="${(cy + h * 0.20).toFixed(1)}" font-size="${nameFs}">${esc(shortenCorpLabel(corpName, maxChars))}</text>`);
+          } else {
+            parts.push(`<text class="cm-desk-num" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${numFs}">${num}</text>`);
+          }
+        } else {
+          const fs = Math.max(9, Math.min(w, h) * 0.42).toFixed(1);
+          parts.push(`<text class="cm-desk-num" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${fs}">${num}</text>`);
+        }
+      }
+      parts.push('</g>');
+
+      // Restrooms
+      if (data.wc && data.wc.length) {
+        parts.push('<g class="cm-wc">' + data.wc.map(([x, y, g]) => {
+          const color = g === 'f' ? '#e11d48' : '#2563eb';
+          const lbl = g === 'f' ? '♀' : '♂';
+          return `<g transform="translate(${x},${y})"><circle r="24" fill="${color}" opacity="0.14"/><text fill="${color}" font-size="24" font-weight="700" text-anchor="middle" dominant-baseline="central">${lbl}</text></g>`;
+        }).join('') + '</g>');
+      }
+
+      // Block letters
+      parts.push('<g class="cm-blocks">' + data.lab.map(([x, y, sz, text]) =>
+        `<text class="cm-blk" x="${x}" y="${y}" font-size="${sz}">${esc(text)}</text>`
+      ).join('') + '</g>');
+
+      // Dynamic colored-seat halos, expanded hit targets & sequence number badges
+      parts.push('<g class="cm-highlights"></g>');
+      parts.push('</svg>');
+
+      containerEl.innerHTML = parts.join('');
+      svgEl = containerEl.querySelector('svg');
+      highlightLayer = svgEl.querySelector('.cm-highlights');
+
+      svgEl.querySelectorAll('.cm-desk').forEach((el) => {
+        deskRects.set(`${el.dataset.block}:${el.dataset.num}`, el);
+      });
+
+      if (onZoomChange) onZoomChange(getZoomPercent());
+      return true;
+    }
+
+    function updateSeats(seatEntriesMap, { selectedKey = null, focusedKey = null } = {}) {
+      if (!svgEl || !highlightLayer) return;
+
+      // Reset previously painted desks
+      for (const k of paintedKeys) {
+        const rect = deskRects.get(k);
+        if (rect) {
+          rect.classList.remove('seat-prio-S', 'seat-prio-A', 'seat-prio-B', 'seat-prio-C', 'seat-done', 'seat-selected');
+        }
+      }
+      paintedKeys.clear();
+
+      const overlayParts = [];
+      const data = window.C109_MAP_DATA && window.C109_MAP_DATA[currentGroup];
+      const baseScale = data ? Math.min(data.vb[2], data.vb[3]) : 3000;
+      const badgeFs = Math.round(baseScale * 0.0155);
+      const hitPad = Math.round(baseScale * 0.012);
+
+      // Paint registered circle seats
+      for (const [key, info] of seatEntriesMap.entries()) {
+        const rect = deskRects.get(key);
+        if (!rect) continue;
+        const prio = info.topPrio || 'B';
+        rect.classList.add(`seat-prio-${prio}`);
+        if (info.allDone) rect.classList.add('seat-done');
+        paintedKeys.add(key);
+
+        const [x, y, w, h, blk, num] = info.desk;
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+        const isFocused = focusedKey === key;
+
+        // Visible halo ring so colored seats pop even when viewing the whole hall
+        const haloPad = isFocused ? 14 : 7;
+        overlayParts.push(
+          `<rect class="cm-seat-halo prio-${prio}${info.allDone ? ' seat-done' : ''}${isFocused ? ' is-focused' : ''}" ` +
+          `x="${(x - haloPad).toFixed(1)}" y="${(y - haloPad).toFixed(1)}" ` +
+          `width="${(w + haloPad * 2).toFixed(1)}" height="${(h + haloPad * 2).toFixed(1)}" rx="6"/>`
+        );
+
+        // Crisp sequence number right over the colored seat
+        if (info.label) {
+          overlayParts.push(
+            `<text class="cm-seat-label" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${badgeFs}">${esc(info.label)}</text>`
+          );
+        }
+
+        // Expanded invisible tap target so tapping colored seats on iPhone is effortless
+        overlayParts.push(
+          `<rect class="cm-seat-hit" data-block="${esc(blk)}" data-num="${num}" ` +
+          `x="${(x - hitPad).toFixed(1)}" y="${(y - hitPad).toFixed(1)}" ` +
+          `width="${(w + hitPad * 2).toFixed(1)}" height="${(h + hitPad * 2).toFixed(1)}"/>`
+        );
+      }
+
+      // Picker selected seat highlight
+      if (selectedKey && deskRects.has(selectedKey)) {
+        const rect = deskRects.get(selectedKey);
+        rect.classList.add('seat-selected');
+        paintedKeys.add(selectedKey);
+        const desk = seatIndex[currentGroup] && seatIndex[currentGroup][selectedKey];
+        if (desk) {
+          const [x, y, w, h] = desk;
+          overlayParts.push(
+            `<rect class="cm-seat-halo is-focused" x="${(x - 14).toFixed(1)}" y="${(y - 14).toFixed(1)}" ` +
+            `width="${(w + 28).toFixed(1)}" height="${(h + 28).toFixed(1)}" rx="8"/>`
+          );
+        }
+      }
+
+      highlightLayer.innerHTML = overlayParts.join('');
+    }
+
+    function focusOnDesks(desks, padRatio = 0.25) {
+      if (!desks || !desks.length || !svgEl) return;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const d of desks) {
+        minX = Math.min(minX, d[0]);
+        minY = Math.min(minY, d[1]);
+        maxX = Math.max(maxX, d[0] + d[2]);
+        maxY = Math.max(maxY, d[1] + d[3]);
+      }
+      const rect = containerEl.getBoundingClientRect();
+      const aspect = rect.width && rect.height ? rect.width / rect.height : 1.25;
+      const minSpan = Math.min(baseVb[2], baseVb[3]) * (desks.length === 1 ? 0.14 : 0.22);
+      let w = Math.max(maxX - minX, minSpan);
+      let h = Math.max(maxY - minY, minSpan);
+      w *= (1 + padRatio * 2);
+      h *= (1 + padRatio * 2);
+      if (w / h < aspect) w = h * aspect;
+      else h = w / aspect;
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      applyViewBox([cx - w / 2, cy - h / 2, w, h]);
+    }
+
+    // Gesture listeners (1-finger/mouse pan, 2-finger pinch zoom, wheel zoom, tap desk)
+    containerEl.addEventListener('pointerdown', (e) => {
+      if (!svgEl) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      containerEl.setPointerCapture(e.pointerId);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 1) {
+        dragStart = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          vb: [...curVb],
+          moved: false,
+          targetEl: e.target
+        };
+        pinchStart = null;
+      } else if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        pinchStart = {
+          dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1,
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+          vb: [...curVb]
+        };
+        dragStart = null;
+      }
+    });
+
+    containerEl.addEventListener('pointermove', (e) => {
+      if (!activePointers.has(e.pointerId) || !svgEl) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 2 && pinchStart) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const zoomFactor = dist / pinchStart.dist;
+
+        const rect = containerEl.getBoundingClientRect();
+        const scale0 = Math.min(rect.width / pinchStart.vb[2], rect.height / pinchStart.vb[3]);
+        const rW0 = pinchStart.vb[2] * scale0;
+        const rH0 = pinchStart.vb[3] * scale0;
+        const offX0 = rect.left + (rect.width - rW0) / 2;
+        const offY0 = rect.top + (rect.height - rH0) / 2;
+        const anchorSvgX = pinchStart.vb[0] + (pinchStart.midX - offX0) / scale0;
+        const anchorSvgY = pinchStart.vb[1] + (pinchStart.midY - offY0) / scale0;
+
+        const newW = pinchStart.vb[2] / zoomFactor;
+        const newH = pinchStart.vb[3] / zoomFactor;
+        const scale1 = Math.min(rect.width / newW, rect.height / newH);
+        const rW1 = newW * scale1;
+        const rH1 = newH * scale1;
+        const offX1 = rect.left + (rect.width - rW1) / 2;
+        const offY1 = rect.top + (rect.height - rH1) / 2;
+
+        const newX = anchorSvgX - (midX - offX1) / scale1;
+        const newY = anchorSvgY - (midY - offY1) / scale1;
+        applyViewBox([newX, newY, newW, newH]);
+        return;
+      }
+
+      if (activePointers.size === 1 && dragStart && dragStart.pointerId === e.pointerId) {
+        const dx = e.clientX - dragStart.startX;
+        const dy = e.clientY - dragStart.startY;
+        if (!dragStart.moved && Math.hypot(dx, dy) > 7) {
+          dragStart.moved = true;
+          containerEl.classList.add('is-dragging');
+        }
+        if (dragStart.moved) {
+          const rect = containerEl.getBoundingClientRect();
+          const scale = Math.min(rect.width / dragStart.vb[2], rect.height / dragStart.vb[3]) || 1;
+          applyViewBox([
+            dragStart.vb[0] - dx / scale,
+            dragStart.vb[1] - dy / scale,
+            dragStart.vb[2],
+            dragStart.vb[3]
+          ]);
+        }
+      }
+    });
+
+    const handlePointerEnd = (e) => {
+      const wasSingleTap = dragStart && dragStart.pointerId === e.pointerId && !dragStart.moved && activePointers.size === 1;
+      const tapTarget = dragStart ? dragStart.targetEl : null;
+
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) pinchStart = null;
+      if (activePointers.size === 0) {
+        dragStart = null;
+        containerEl.classList.remove('is-dragging');
+      }
+
+      if (wasSingleTap && tapTarget) {
+        const deskEl = tapTarget.closest && tapTarget.closest('[data-block][data-num]');
+        if (deskEl && onDeskTap) {
+          const blk = deskEl.dataset.block;
+          const num = Number(deskEl.dataset.num);
+          const desk = seatIndex[currentGroup] && seatIndex[currentGroup][`${blk}:${num}`];
+          if (desk) {
+            onDeskTap(currentGroup, blk, num, desk);
+            return;
+          }
+        }
+        // Double tap empty space to zoom in
+        const now = Date.now();
+        if (now - lastTapTime < 300) {
+          zoomAt(1.85, e.clientX, e.clientY);
+          lastTapTime = 0;
+        } else {
+          lastTapTime = now;
+        }
+      }
+    };
+
+    containerEl.addEventListener('pointerup', handlePointerEnd);
+    containerEl.addEventListener('pointercancel', handlePointerEnd);
+
+    containerEl.addEventListener('wheel', (e) => {
+      if (!svgEl) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.22 : 1 / 1.22;
+      zoomAt(factor, e.clientX, e.clientY);
+    }, { passive: false });
+
+    return {
+      ensureGroup(group) {
+        if (currentGroup !== group) return buildGroupSvg(group);
+        return Boolean(svgEl);
+      },
+      updateSeats,
+      setViewBox(vb) {
+        if (!vb) {
+          applyViewBox([...baseVb]);
+          return;
+        }
+        // On wide screens, fill the zone width cleanly so zooming into 東1/東2/東3 actually magnifies
+        const rect = containerEl.getBoundingClientRect();
+        if (rect.width && rect.height && (rect.width / rect.height) > (vb[2] / vb[3]) * 1.15) {
+          const aspect = rect.width / rect.height;
+          const targetW = vb[2] * 1.06;
+          const targetH = targetW / aspect;
+          const cx = vb[0] + vb[2] / 2;
+          const cy = vb[1] + vb[3] / 2;
+          applyViewBox([cx - targetW / 2, cy - targetH / 2, targetW, targetH]);
+        } else {
+          applyViewBox(fitBoxToAspect([...vb]));
+        }
+      },
+      resetView() {
+        applyViewBox([...baseVb]);
+      },
+      zoomBy(factor) {
+        zoomAt(factor);
+      },
+      focusOnDesks,
+      getZoomPercent
+    };
   }
 
   /* ==================== 絞り込み・並び替えロジック ==================== */
@@ -374,7 +961,6 @@
         if (da !== db) return (da === -1 ? 99 : da) - (db === -1 ? 99 : db);
         return compareSpace(a, b);
       }
-      // default: space
       const da = DAY_ORDER.indexOf(a.day);
       const db = DAY_ORDER.indexOf(b.day);
       if (f.day === 'all' && da !== db) return (da === -1 ? 99 : da) - (db === -1 ? 99 : db);
@@ -394,16 +980,12 @@
 
     const topPrio = (items) => {
       let best = 9;
-      for (const it of items || []) {
-        best = Math.min(best, PRIO_ORDER[it.prio] ?? 9);
-      }
+      for (const it of items || []) best = Math.min(best, PRIO_ORDER[it.prio] ?? 9);
       return best;
     };
 
     list.sort((a, b) => {
-      if (f.sort === 'booth') {
-        return String(a.booth || '').localeCompare(String(b.booth || ''), 'ja');
-      }
+      if (f.sort === 'booth') return String(a.booth || '').localeCompare(String(b.booth || ''), 'ja');
       if (f.sort === 'prio') {
         const dp = topPrio(a.items) - topPrio(b.items);
         if (dp !== 0) return dp;
@@ -422,53 +1004,141 @@
     if (f.prio !== 'all') parts.push(`優先度:${f.prio === 'SA' ? 'S+A' : f.prio}`);
     if (f.status === 'has-unpurchased') parts.push('未購入あり');
     if (f.status === 'completed') parts.push('完了済');
-    return parts.length ? `絞り込み: ${parts.join(' / ')}` : '絞り込み: すべて表示';
+    return parts.length ? `絞り込み: ${parts.join(' / ')}` : 'すべて表示';
+  }
+
+  // 指定エリア内の色塗り席マップを構築: Map<"block:num", { desk, entries: [{circle, num}], topPrio, allDone, label }>
+  function buildSeatHighlightMap(filteredCircles, group) {
+    const map = new Map();
+    const unmapped = [];
+
+    filteredCircles.forEach((c, idx) => {
+      const seqNum = idx + 1;
+      const resolved = resolveCircleSeat(c);
+      if (resolved && resolved.group === group && resolved.desk) {
+        const key = `${resolved.block}:${resolved.num}`;
+        if (!map.has(key)) {
+          map.set(key, {
+            key,
+            block: resolved.block,
+            num: resolved.num,
+            desk: resolved.desk,
+            entries: []
+          });
+        }
+        map.get(key).entries.push({ circle: c, num: seqNum });
+      } else if ((GROUP_HALLS[group] || []).includes(c.hall)) {
+        unmapped.push({ circle: c, num: seqNum });
+      }
+    });
+
+    for (const info of map.values()) {
+      let bestRank = 9;
+      let topPrio = 'C';
+      let anyRemaining = false;
+      let anyItems = false;
+
+      for (const { circle } of info.entries) {
+        const r = PRIO_ORDER[circle.prio] ?? 3;
+        if (r < bestRank) {
+          bestRank = r;
+          topPrio = circle.prio || 'B';
+        }
+        if (circle.items && circle.items.length) {
+          anyItems = true;
+          if (hasUnpurchased(circle.items)) anyRemaining = true;
+        }
+      }
+      info.topPrio = topPrio;
+      info.allDone = anyItems && !anyRemaining;
+      info.label = info.entries.length === 1
+        ? String(info.entries[0].num)
+        : info.entries.length === 2
+          ? `${info.entries[0].num},${info.entries[1].num}`
+          : `${info.entries[0].num}+`;
+    }
+
+    return { seatMap: map, unmapped };
+  }
+
+  // 企業ブースマップの色塗りマップを構築: Map<"企:1111", { desk, entries: [{corp, num}], topPrio, allDone, label }>
+  function buildCorpHighlightMap(filteredCorp, group) {
+    const map = new Map();
+    const unmapped = [];
+
+    filteredCorp.forEach((cp, idx) => {
+      const seqNum = idx + 1;
+      const resolved = resolveCorpBooth(cp);
+      if (resolved && resolved.group === group && resolved.desk) {
+        const key = `企:${resolved.num}`;
+        if (!map.has(key)) {
+          map.set(key, {
+            key,
+            block: '企',
+            num: resolved.num,
+            desk: resolved.desk,
+            entries: []
+          });
+        }
+        map.get(key).entries.push({ corp: cp, num: seqNum });
+      } else if (!resolved) {
+        unmapped.push({ corp: cp, num: seqNum });
+      }
+    });
+
+    for (const info of map.values()) {
+      let bestRank = 9;
+      let topPrio = 'B';
+      let anyRemaining = false;
+      let anyItems = false;
+
+      for (const { corp } of info.entries) {
+        const p = getCorpTopPrio(corp.items);
+        const r = PRIO_ORDER[p] ?? 3;
+        if (r < bestRank) {
+          bestRank = r;
+          topPrio = p;
+        }
+        if (corp.items && corp.items.length) {
+          anyItems = true;
+          if (hasUnpurchased(corp.items)) anyRemaining = true;
+        }
+      }
+      info.topPrio = topPrio;
+      info.allDone = anyItems && !anyRemaining;
+      info.label = info.entries.length === 1
+        ? String(info.entries[0].num)
+        : `${info.entries[0].num}+`;
+    }
+
+    return { seatMap: map, unmapped };
   }
 
   /* ==================== 予算集計ロジック ==================== */
   function collectAllItems() {
     const all = [];
     for (const c of state.circles) {
-      for (const it of c.items || []) {
-        all.push({ ...it, source: 'circle', day: c.day || '未設定' });
-      }
+      for (const it of c.items || []) all.push({ ...it, source: 'circle', day: c.day || '未設定' });
     }
     for (const cp of state.corporate) {
-      for (const it of cp.items || []) {
-        all.push({ ...it, source: 'corporate', day: '企業' });
-      }
+      for (const it of cp.items || []) all.push({ ...it, source: 'corporate', day: '企業' });
     }
     return all;
   }
 
   function calcStatsForItems(items) {
-    let remaining = 0;
-    let purchased = 0;
-    let excluded = 0;
-    let countValid = 0;
-    let countUnpurchased = 0;
-
+    let remaining = 0, purchased = 0, excluded = 0, countValid = 0, countUnpurchased = 0;
     for (const it of items) {
       const price = Math.max(0, Number(it.price) || 0);
       if (it.status === 'unpurchased') {
-        remaining += price;
-        countValid++;
-        countUnpurchased++;
+        remaining += price; countValid++; countUnpurchased++;
       } else if (it.status === 'purchased') {
-        purchased += price;
-        countValid++;
+        purchased += price; countValid++;
       } else {
         excluded += price;
       }
     }
-    return {
-      remaining,
-      purchased,
-      effectiveTotal: remaining + purchased,
-      excluded,
-      countValid,
-      countUnpurchased
-    };
+    return { remaining, purchased, effectiveTotal: remaining + purchased, excluded, countValid, countUnpurchased };
   }
 
   /* ==================== レンダリング：共通パーツ ==================== */
@@ -476,14 +1146,12 @@
     if (!items || !items.length) {
       return '<div class="muted-small" style="margin-top:6px;">欲しいもの未登録</div>';
     }
-    let rem = 0;
-    let valid = 0;
+    let rem = 0, valid = 0;
     const rows = items.map((it, idx) => {
       const price = Math.max(0, Number(it.price) || 0);
       const st = STATUS_LABELS[it.status] ? it.status : 'unpurchased';
       if (st === 'unpurchased') { rem += price; valid += price; }
       else if (st === 'purchased') { valid += price; }
-
       const isChecked = st === 'purchased';
       return `
         <div class="wish-row status-${esc(st)}">
@@ -546,8 +1214,7 @@
 
   /* ==================== レンダリング：ヘッダー ==================== */
   function renderHeaderSummary() {
-    const allItems = collectAllItems();
-    const stats = calcStatsForItems(allItems);
+    const stats = calcStatsForItems(collectAllItems());
     $('header-remaining').textContent = `残り ${yen(stats.remaining)}`;
   }
 
@@ -578,9 +1245,13 @@
       const num = idx + 1;
       const xHref = safeUrl(c.xurl);
       const melonHref = safeUrl(c.melonurl);
-      const pinBadge = c.pin && c.pin.group
-        ? `<button type="button" class="meta-pill pin-ok-pill" data-action="jump-map" data-circle-id="${esc(c.id)}" title="マップで確認">📍 ${esc(c.pin.group)}</button>`
-        : `<span class="meta-pill" style="color:#64748b;">ピン未設定</span>`;
+      const resolvedSeat = resolveCircleSeat(c);
+      const hasCustomPin = !resolvedSeat && c.pin && c.pin.group;
+      const mapBadge = resolvedSeat
+        ? `<button type="button" class="meta-pill pin-ok-pill" data-action="jump-map" data-circle-id="${esc(c.id)}" title="マップで席を見る">🗺 ${esc(resolvedSeat.group)} ${esc(formatSpaceNum(resolvedSeat.block, resolvedSeat.num))}</button>`
+        : hasCustomPin
+          ? `<button type="button" class="meta-pill pin-ok-pill" data-action="jump-map" data-circle-id="${esc(c.id)}" title="マップで確認">🗺 ${esc(c.pin.group)}</button>`
+          : `<span class="meta-pill" style="color:#64748b;">席未設定</span>`;
 
       return `
         <article class="entry-card prio-border-${esc(c.prio || 'B')}">
@@ -591,11 +1262,11 @@
             }
             <div class="entry-info">
               <div class="entry-badges">
-                <span class="num-pill" title="マップピン連動番号">#${num}</span>
+                <span class="num-pill" title="マップ連動番号">#${num}</span>
                 <span class="prio-badge prio-${esc(c.prio || 'B')}">${esc(c.prio || 'B')}</span>
                 <span class="meta-pill">${esc(c.day || '')}</span>
                 <span class="meta-pill space-pill">${esc(c.hall || '')} ${esc(c.space || '')}</span>
-                ${pinBadge}
+                ${mapBadge}
               </div>
               <div class="entry-title-row">
                 <div>
@@ -638,14 +1309,20 @@
       return;
     }
 
-    container.innerHTML = filtered.map((cp) => {
+    container.innerHTML = filtered.map((cp, idx) => {
+      const seqNum = idx + 1;
       const href = safeUrl(cp.url);
+      const resolved = resolveCorpBooth(cp);
+      const mapBadge = resolved
+        ? `<button type="button" class="meta-pill pin-ok-pill" data-action="jump-corp-map" data-corp-id="${esc(cp.id)}" title="企業マップで位置を見る">🗺 ${esc(resolved.hall)} No.${resolved.num}</button>`
+        : '';
       return `
         <article class="entry-card corp-card">
           <div class="entry-info">
             <div class="entry-badges">
+              <span class="num-pill" title="企業マップ連動番号">#${seqNum}</span>
               <span class="meta-pill space-pill">No.${esc(cp.boothNo || '-')}</span>
-              <span class="meta-pill">企業ブース</span>
+              ${mapBadge}
             </div>
             <div class="entry-title-row">
               <h3 class="entry-name">${esc(cp.booth)}</h3>
@@ -661,8 +1338,35 @@
     }).join('');
   }
 
-  /* ==================== レンダリング：マップタブ ==================== */
-  function renderMapTab() {
+  /* ==================== レンダリング：マップタブ（データ直接描画＆席色塗り） ==================== */
+  function renderZoneChips(containerId, group, activeZoneId, showFocusMine, onSelectZone, onFocusMine) {
+    const box = $(containerId);
+    const data = window.C109_MAP_DATA && window.C109_MAP_DATA[group];
+    if (!data || !isUsingDataMap(group)) {
+      box.innerHTML = '';
+      return;
+    }
+    const chips = (data.zones || []).map((z) => `
+      <button type="button" class="zone-chip ${activeZoneId === z.id ? 'active' : ''}" data-zone-id="${esc(z.id)}">${esc(z.label)}</button>
+    `);
+    if (showFocusMine) {
+      chips.push(`<button type="button" class="zone-chip zone-focus" data-zone-id="__focus__">自分の席へ</button>`);
+    }
+    box.innerHTML = chips.join('');
+    box.querySelectorAll('.zone-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const zid = btn.dataset.zoneId;
+        if (zid === '__focus__') {
+          if (onFocusMine) onFocusMine();
+        } else {
+          const z = (data.zones || []).find((x) => x.id === zid);
+          if (onSelectZone) onSelectZone(zid, z ? z.vb : null);
+        }
+      });
+    });
+  }
+
+  function renderMapTab({ resetCamera = false } = {}) {
     const group = state.activeMapGroup;
     document.querySelectorAll('#map-area-tabs .area-pill').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.group === group);
@@ -670,67 +1374,180 @@
 
     $('map-filter-summary').textContent = getFilterSummaryText();
 
-    const { src, isCustom } = getMapSource(group);
-    const imgEl = $('map-image');
-    const wrapEl = $('map-canvas-wrap');
+    const viewport = $('map-viewport');
+    const svgBox = $('map-svg-container');
+    const imgStage = $('map-stage');
     const emptyEl = $('map-empty-state');
     const resetBtn = $('btn-map-reset-default');
+    const seatStrip = $('map-seat-strip');
+    const notice = $('map-unpinned-notice');
 
-    const hasBuiltin = Boolean(window.C109_MAPS && window.C109_MAPS[group] && window.C109_MAPS[group].file);
-    resetBtn.classList.toggle('hidden', !(isCustom && hasBuiltin));
+    const isCustom = Boolean(state.maps[group]);
+    const hasData = hasBuiltinMapData(group);
+    const isCorpMap = isCorporateMapGroup(group);
+    resetBtn.classList.toggle('hidden', !(isCustom && hasData));
 
-    if (src) {
-      wrapEl.classList.remove('hidden');
-      emptyEl.classList.add('hidden');
-      if (imgEl.dataset.src !== src) {
-        imgEl.dataset.src = src;
-        imgEl.src = src;
-      }
-      wrapEl.style.width = `${Math.round(state.mapZoom * 100)}%`;
+    if (isCorpMap) {
+      const cf = state.corpFilters.status;
+      $('map-filter-summary').textContent = cf === 'has-unpurchased'
+        ? '企業ブース：未購入ありのみ'
+        : cf === 'completed'
+          ? '企業ブース：完了済のみ'
+          : '企業ブース（全127社配置図）';
     } else {
-      wrapEl.classList.add('hidden');
-      emptyEl.classList.remove('hidden');
+      $('map-filter-summary').textContent = getFilterSummaryText();
     }
 
-    $('map-zoom-label').textContent = `${Math.round(state.mapZoom * 100)}%`;
-
-    // 現在の絞り込み結果から、このエリアにピンがあるサークルを描画（連番は一覧・PDFと完全一致！）
     const filtered = getFilteredCircles();
-    const pinsLayer = $('map-pins-layer');
-    const pinsInArea = [];
-    const unpinnedInArea = [];
+    const filteredCorp = getFilteredCorporate();
 
-    filtered.forEach((c, idx) => {
-      const seqNum = idx + 1;
-      if (c.pin && c.pin.group === group && typeof c.pin.x === 'number' && typeof c.pin.y === 'number') {
-        pinsInArea.push({ circle: c, num: seqNum });
-      } else if ((GROUP_HALLS[group] || []).includes(c.hall)) {
-        unpinnedInArea.push({ circle: c, num: seqNum });
+    if (!isCustom && hasData) {
+      // ===== データ駆動インタラクティブSVGマップモード =====
+      viewport.classList.remove('image-mode');
+      svgBox.classList.remove('hidden');
+      imgStage.classList.add('hidden');
+      emptyEl.classList.add('hidden');
+
+      const { seatMap, unmapped } = isCorpMap
+        ? buildCorpHighlightMap(filteredCorp, group)
+        : buildSeatHighlightMap(filtered, group);
+
+      mainMapViewer.ensureGroup(group);
+      if (resetCamera) {
+        state.activeZoneId = 'all';
+        mainMapViewer.resetView();
       }
-    });
+      mainMapViewer.updateSeats(seatMap, { focusedKey: state.focusedSeatKey });
+      $('map-zoom-label').textContent = `${mainMapViewer.getZoomPercent()}%`;
 
-    $('map-pin-count').textContent = `${pinsInArea.length} ピン表示中（タップで詳細）`;
+      const totalCountInArea = Array.from(seatMap.values()).reduce((s, v) => s + v.entries.length, 0);
+      $('map-pin-count').textContent = isCorpMap
+        ? `${seatMap.size} ブース色塗り中（タップで詳細 / 未登録ブースも追加可）`
+        : `${seatMap.size} 席色塗り中（${totalCountInArea}サークル）`;
 
-    pinsLayer.innerHTML = pinsInArea.map(({ circle, num }) => {
-      const allDone = (circle.items || []).length > 0 && !hasUnpurchased(circle.items);
-      return `
-        <button type="button"
-          class="map-pin prio-${esc(circle.prio || 'B')} ${allDone ? 'all-done' : ''}"
-          style="left:${circle.pin.x}%;top:${circle.pin.y}%;"
-          data-action="open-pin-detail"
-          data-circle-id="${esc(circle.id)}"
-          data-seq-num="${num}"
-          title="#${num} ${esc(circle.hall)} ${esc(circle.space)} ${esc(circle.name)}">
-          <span class="pin-bubble">${num}</span>
-        </button>
-      `;
-    }).join('');
+      renderZoneChips(
+        'map-zone-chips',
+        group,
+        state.activeZoneId,
+        seatMap.size > 0,
+        (zid, vb) => {
+          state.activeZoneId = zid;
+          state.focusedSeatKey = null;
+          mainMapViewer.setViewBox(vb);
+          renderMapTab();
+        },
+        () => {
+          const desks = Array.from(seatMap.values()).map((v) => v.desk);
+          if (desks.length) {
+            state.activeZoneId = '';
+            mainMapViewer.focusOnDesks(desks, 0.25);
+            renderZoneChips('map-zone-chips', group, '', true, (zid, vb) => {
+              state.activeZoneId = zid;
+              mainMapViewer.setViewBox(vb);
+              renderMapTab();
+            }, () => mainMapViewer.focusOnDesks(desks, 0.25));
+          }
+        }
+      );
 
-    const notice = $('map-unpinned-notice');
-    if (unpinnedInArea.length) {
-      notice.classList.remove('hidden');
-      notice.innerHTML = `このエリアのサークルでピン未設定が <strong>${unpinnedInArea.length}件</strong> あります（例: #${unpinnedInArea[0].num} ${esc(unpinnedInArea[0].circle.name)}）。編集画面で自動配置またはタップ配置できます。`;
+      // 色塗り席 / ブースのクイックジャンプバー
+      const entriesFlat = [];
+      for (const info of seatMap.values()) {
+        for (const e of info.entries) {
+          entriesFlat.push({ ...e, seatKey: info.key, desk: info.desk, block: info.block, seatNum: info.num });
+        }
+      }
+      entriesFlat.sort((a, b) => a.num - b.num);
+
+      if (entriesFlat.length) {
+        seatStrip.classList.remove('hidden');
+        if (isCorpMap) {
+          seatStrip.innerHTML = entriesFlat.map(({ corp, num, seatKey, seatNum }) => {
+            const prio = getCorpTopPrio(corp.items);
+            const done = (corp.items || []).length > 0 && !hasUnpurchased(corp.items);
+            return `
+              <button type="button"
+                class="seat-jump-chip prio-${esc(prio)} ${done ? 'all-done' : ''}"
+                data-action="focus-seat"
+                data-seat-key="${esc(seatKey)}"
+                data-seq-num="${num}">
+                <span class="chip-num">${num}</span>
+                <span>No.${seatNum} ${esc(corp.booth)}</span>
+              </button>
+            `;
+          }).join('');
+        } else {
+          seatStrip.innerHTML = entriesFlat.map(({ circle, num, seatKey, block, seatNum }) => {
+            const done = (circle.items || []).length > 0 && !hasUnpurchased(circle.items);
+            return `
+              <button type="button"
+                class="seat-jump-chip prio-${esc(circle.prio || 'B')} ${done ? 'all-done' : ''}"
+                data-action="focus-seat"
+                data-seat-key="${esc(seatKey)}"
+                data-circle-id="${esc(circle.id)}"
+                data-seq-num="${num}">
+                <span class="chip-num">${num}</span>
+                <span>${esc(formatSpaceNum(block, seatNum))} ${esc(circle.name)}</span>
+              </button>
+            `;
+          }).join('');
+        }
+      } else {
+        seatStrip.classList.add('hidden');
+      }
+
+      if (!isCorpMap && unmapped.length) {
+        notice.classList.remove('hidden');
+        notice.innerHTML = `このエリアで席位置を自動判別できなかったサークルが <strong>${unmapped.length}件</strong> あります（例: #${unmapped[0].num} ${esc(unmapped[0].circle.name)}）。編集画面で席をタップして設定してください。`;
+      } else {
+        notice.classList.add('hidden');
+      }
+      return;
+    }
+
+    // ===== カスタム画像フォールバックモード（東4-6 / 東8 / ユーザー差し替え時） =====
+    $('map-zone-chips').innerHTML = '';
+    $('map-desk-bar').classList.add('hidden');
+    seatStrip.classList.add('hidden');
+    svgBox.classList.add('hidden');
+    viewport.classList.add('image-mode');
+
+    if (isCustom) {
+      imgStage.classList.remove('hidden');
+      emptyEl.classList.add('hidden');
+      const imgEl = $('map-image');
+      if (imgEl.dataset.src !== state.maps[group]) {
+        imgEl.dataset.src = state.maps[group];
+        imgEl.src = state.maps[group];
+      }
+      $('map-canvas-wrap').style.width = `${Math.round(state.imgMapZoom * 100)}%`;
+      $('map-zoom-label').textContent = `${Math.round(state.imgMapZoom * 100)}%`;
+
+      const pinsInArea = [];
+      filtered.forEach((c, idx) => {
+        if (c.pin && c.pin.group === group && typeof c.pin.x === 'number' && typeof c.pin.y === 'number') {
+          pinsInArea.push({ circle: c, num: idx + 1 });
+        }
+      });
+      $('map-pin-count').textContent = `${pinsInArea.length} 箇所表示中（カスタム画像）`;
+      $('map-pins-layer').innerHTML = pinsInArea.map(({ circle, num }) => {
+        const allDone = (circle.items || []).length > 0 && !hasUnpurchased(circle.items);
+        return `
+          <button type="button"
+            class="map-pin prio-${esc(circle.prio || 'B')} ${allDone ? 'all-done' : ''}"
+            style="left:${circle.pin.x}%;top:${circle.pin.y}%;"
+            data-action="open-pin-detail"
+            data-circle-id="${esc(circle.id)}"
+            data-seq-num="${num}">
+            <span class="pin-bubble">${num}</span>
+          </button>
+        `;
+      }).join('');
+      notice.classList.add('hidden');
     } else {
+      imgStage.classList.add('hidden');
+      emptyEl.classList.remove('hidden');
+      $('map-pin-count').textContent = 'マップ未登録';
       notice.classList.add('hidden');
     }
   }
@@ -738,7 +1555,6 @@
   /* ==================== レンダリング：予算タブ ==================== */
   function renderBudgetTab() {
     const allItems = collectAllItems();
-
     const tiers = [
       { key: 'S',   title: 'S のみ',                 prios: ['S'],                cls: 'tier-S' },
       { key: 'SA',  title: 'S ＋ A',                 prios: ['S', 'A'],           cls: 'tier-SA' },
@@ -777,7 +1593,6 @@
       `;
     }).join('');
 
-    // 内訳（サークル / 企業）
     const circleStats = calcStatsForItems(allItems.filter((i) => i.source === 'circle'));
     const corpStats = calcStatsForItems(allItems.filter((i) => i.source === 'corporate'));
     $('budget-source-breakdown').innerHTML = `
@@ -791,7 +1606,6 @@
       </div>
     `;
 
-    // 参加日別（サークル）
     $('budget-day-breakdown').innerHTML = DAY_ORDER.map((day) => {
       const st = calcStatsForItems(allItems.filter((i) => i.source === 'circle' && i.day === day));
       return `
@@ -826,12 +1640,12 @@
     `;
 
     $('custom-maps-list').innerHTML = MAP_GROUPS.map((g) => {
-      const { isCustom } = getMapSource(g);
-      const hasBuiltin = Boolean(window.C109_MAPS && window.C109_MAPS[g] && window.C109_MAPS[g].file);
+      const isCustom = Boolean(state.maps[g]);
+      const hasData = hasBuiltinMapData(g);
       const statusLabel = isCustom
-        ? 'カスタム画像登録済'
-        : hasBuiltin
-          ? 'C109標準マップ（内蔵）'
+        ? 'カスタム画像に差替中'
+        : hasData
+          ? 'C109構造化データ（席色塗り対応）'
           : '未登録';
       return `
         <div class="custom-map-row">
@@ -844,7 +1658,7 @@
               画像登録
               <input type="file" accept="image/*" hidden data-action="upload-group-map" data-group="${esc(g)}">
             </label>
-            ${isCustom ? `<button type="button" class="btn-text btn-xs" data-action="delete-group-map" data-group="${esc(g)}">解除</button>` : ''}
+            ${isCustom ? `<button type="button" class="btn-text btn-xs" data-action="delete-group-map" data-group="${esc(g)}">データに戻す</button>` : ''}
           </div>
         </div>
       `;
@@ -860,7 +1674,7 @@
     renderDataTab();
   }
 
-  /* ==================== モーダル：サークル編集 ==================== */
+  /* ==================== モーダル：サークル編集＆インタラクティブ席選択 ==================== */
   function createItemEditorRow(item = {}) {
     const row = document.createElement('div');
     row.className = 'item-editor-row';
@@ -927,7 +1741,6 @@
         <button type="button" class="menu-edit-del" data-del-idx="${i}" aria-label="削除">✕</button>
       </div>
     `).join('');
-
     el.querySelectorAll('.menu-edit-del').forEach((btn) => {
       btn.addEventListener('click', () => {
         listRef.splice(Number(btn.dataset.delIdx), 1);
@@ -935,59 +1748,125 @@
       });
     });
     el.querySelectorAll('img').forEach((img) => {
-      img.addEventListener('click', () => {
-        openLightbox(listRef, Number(img.dataset.previewIdx), 'お品書き画像');
-      });
+      img.addEventListener('click', () => openLightbox(listRef, Number(img.dataset.previewIdx), 'お品書き画像'));
     });
   }
 
-  function renderPickerMap() {
+  function renderPickerMap({ resetCamera = false, focusSelected = false } = {}) {
     const group = $('c-pin-group').value;
-    const { src } = getMapSource(group);
-    const wrap = $('picker-map-wrap');
+    const viewport = $('picker-map-viewport');
+    const svgBox = $('picker-svg-container');
+    const imgWrap = $('picker-map-wrap');
     const img = $('picker-map-img');
     const empty = $('picker-map-empty');
     const marker = $('picker-pin-marker');
     const status = $('c-pin-status');
 
-    $('picker-zoom-label').textContent = `${Math.round(state.pickerZoom * 100)}%`;
+    const isCustom = Boolean(state.maps[group]);
+    const hasData = hasBuiltinMapData(group);
 
-    if (src) {
-      wrap.classList.remove('hidden');
+    if (!isCustom && hasData) {
+      viewport.classList.remove('image-mode');
+      svgBox.classList.remove('hidden');
+      imgWrap.classList.add('hidden');
       empty.classList.add('hidden');
-      if (img.dataset.src !== src) {
-        img.dataset.src = src;
-        img.src = src;
+
+      pickerMapViewer.ensureGroup(group);
+      if (resetCamera) {
+        pickerActiveZoneId = 'all';
+        pickerMapViewer.resetView();
       }
-      wrap.style.width = `${Math.round(state.pickerZoom * 100)}%`;
-    } else {
-      wrap.classList.add('hidden');
-      empty.classList.remove('hidden');
+
+      const selectedKey = editDraft.circleSeat && editDraft.circleSeat.group === group
+        ? `${editDraft.circleSeat.block}:${editDraft.circleSeat.num}`
+        : null;
+
+      // 選択中の席を色塗り表示（他サークルの席も薄く参考表示はせずシンプルに選択席を強調）
+      const mapHighlight = new Map();
+      if (selectedKey) {
+        const desk = seatIndex[group] && seatIndex[group][selectedKey];
+        if (desk) {
+          mapHighlight.set(selectedKey, {
+            key: selectedKey,
+            block: editDraft.circleSeat.block,
+            num: editDraft.circleSeat.num,
+            desk,
+            entries: [],
+            topPrio: $('c-prio').value || 'A',
+            allDone: false,
+            label: ''
+          });
+          if (focusSelected) pickerMapViewer.focusOnDesks([desk], 0.5);
+        }
+      }
+      pickerMapViewer.updateSeats(mapHighlight, { selectedKey });
+      $('picker-zoom-label').textContent = `${pickerMapViewer.getZoomPercent()}%`;
+
+      renderZoneChips(
+        'picker-zone-chips',
+        group,
+        pickerActiveZoneId,
+        false,
+        (zid, vb) => {
+          pickerActiveZoneId = zid;
+          pickerMapViewer.setViewBox(vb);
+          renderPickerMap();
+        }
+      );
+
+      if (editDraft.circleSeat && editDraft.circleSeat.group === group) {
+        status.textContent = `選択中の席: ${group} ${formatSpaceNum(editDraft.circleSeat.block, editDraft.circleSeat.num)}（別の席をタップで変更）`;
+      } else {
+        status.textContent = '配置スペースを入力するか、下のマップで該当の席を直接タップして色塗りしてください。';
+      }
+      return;
     }
 
-    if (editDraft.circlePin && editDraft.circlePin.group === group) {
-      marker.classList.remove('hidden');
-      marker.style.left = `${editDraft.circlePin.x}%`;
-      marker.style.top = `${editDraft.circlePin.y}%`;
-      status.textContent = `ピン設定済: ${group}（X: ${editDraft.circlePin.x}%, Y: ${editDraft.circlePin.y}%）`;
+    // カスタム画像フォールバック
+    $('picker-zone-chips').innerHTML = '';
+    svgBox.classList.add('hidden');
+    viewport.classList.add('image-mode');
+    if (isCustom) {
+      imgWrap.classList.remove('hidden');
+      empty.classList.add('hidden');
+      if (img.dataset.src !== state.maps[group]) {
+        img.dataset.src = state.maps[group];
+        img.src = state.maps[group];
+      }
+      if (editDraft.circlePin && editDraft.circlePin.group === group) {
+        marker.classList.remove('hidden');
+        marker.style.left = `${editDraft.circlePin.x}%`;
+        marker.style.top = `${editDraft.circlePin.y}%`;
+        status.textContent = `カスタム画像位置設定済: ${group} (${editDraft.circlePin.x}%, ${editDraft.circlePin.y}%)`;
+      } else {
+        marker.classList.add('hidden');
+        status.textContent = 'カスタム画像上をタップして位置を指定してください。';
+      }
     } else {
-      marker.classList.add('hidden');
-      status.textContent = editDraft.circlePin
-        ? `別エリア（${editDraft.circlePin.group}）にピンが設定されています。タップで ${group} へ変更できます。`
-        : 'マップ上をタップするか「スペースから自動配置」でピン位置を指定できます。';
+      imgWrap.classList.add('hidden');
+      empty.classList.remove('hidden');
+      status.textContent = 'このエリアはマップ未登録です。';
     }
   }
 
-  function openCircleModal(circleId) {
+  function openCircleModal(circleId, prefillDesk = null) {
     const isEdit = Boolean(circleId);
     const target = isEdit ? state.circles.find((c) => c.id === circleId) : null;
 
     $('modal-circle-title').textContent = isEdit ? 'サークルを編集' : 'サークルを追加';
     $('c-id').value = target ? target.id : '';
     $('c-day').value = target ? target.day : (state.filters.day !== 'all' ? state.filters.day : '1日目');
-    $('c-hall').value = target ? target.hall : (HALL_ORDER.includes(state.filters.hall) ? state.filters.hall : '東1');
+    $('c-hall').value = target
+      ? target.hall
+      : prefillDesk
+        ? prefillDesk.hall
+        : (HALL_ORDER.includes(state.filters.hall) ? state.filters.hall : '東1');
     $('c-prio').value = target ? target.prio : 'A';
-    $('c-space').value = target ? target.space : '';
+    $('c-space').value = target
+      ? target.space
+      : prefillDesk
+        ? `${formatSpaceNum(prefillDesk.block, prefillDesk.num)}a`
+        : '';
     $('c-name').value = target ? target.name : '';
     $('c-author').value = target ? (target.author || '') : '';
     $('c-xurl').value = target ? (target.xurl || '') : '';
@@ -996,96 +1875,186 @@
 
     editDraft.circleCut = target ? (target.cut || '') : '';
     editDraft.circleMenus = target && Array.isArray(target.menus) ? [...target.menus] : [];
-    editDraft.circlePin = target && target.pin ? { ...target.pin } : null;
 
-    const pinGroup = (editDraft.circlePin && editDraft.circlePin.group)
+    if (target) {
+      const resolved = resolveCircleSeat(target);
+      editDraft.circleSeat = resolved ? { group: resolved.group, block: resolved.block, num: resolved.num } : null;
+      editDraft.circlePin = target.pin ? { ...target.pin } : (resolved ? deskToPercent(resolved.group, resolved.desk) : null);
+    } else if (prefillDesk) {
+      editDraft.circleSeat = { group: prefillDesk.group, block: prefillDesk.block, num: prefillDesk.num };
+      const desk = seatIndex[prefillDesk.group] && seatIndex[prefillDesk.group][`${prefillDesk.block}:${prefillDesk.num}`];
+      editDraft.circlePin = desk ? deskToPercent(prefillDesk.group, desk) : null;
+    } else {
+      editDraft.circleSeat = null;
+      editDraft.circlePin = null;
+    }
+
+    const pinGroup = (editDraft.circleSeat && editDraft.circleSeat.group)
+      || (editDraft.circlePin && editDraft.circlePin.group)
       || HALL_TO_GROUP[$('c-hall').value]
       || '東1-3';
     $('c-pin-group').value = pinGroup;
-    state.pickerZoom = 1;
 
     renderCircleCutPreview();
     renderMenusEditGrid('c-menus-preview', editDraft.circleMenus);
-    renderPickerMap();
 
     const itemsBox = $('c-items-container');
     itemsBox.innerHTML = '';
-    const items = target && target.items && target.items.length ? target.items : [{ name: '', price: '', prio: 'A', status: 'unpurchased' }];
+    const items = target && target.items && target.items.length
+      ? target.items
+      : [{ name: '', price: '', prio: 'A', status: 'unpurchased' }];
     items.forEach((it) => itemsBox.appendChild(createItemEditorRow(it)));
 
     $('btn-delete-circle').classList.toggle('hidden', !isEdit);
     $('modal-circle').classList.remove('hidden');
+
+    // モーダル表示後にレイアウト幅が確定してからマップ描画＆選択席へフォーカス
+    requestAnimationFrame(() => {
+      renderPickerMap({ resetCamera: true, focusSelected: Boolean(editDraft.circleSeat) });
+    });
   }
 
   /* ==================== モーダル：企業ブース編集 ==================== */
-  function openCorpModal(corpId) {
+  function updateCorpBoothHint(boothNoRaw, autoFillName = false) {
+    const hint = $('cp-map-hint');
+    const keyNum = extractCorpBoothKey(boothNoRaw);
+    const info = keyNum && window.C109_CORP_DIRECTORY && window.C109_CORP_DIRECTORY[keyNum];
+    if (info) {
+      hint.textContent = `C109企業マップ連動OK: ${info.group}（${info.hall}） No.${keyNum}「${info.name}」`;
+      if (autoFillName && !$('cp-booth').value.trim()) {
+        $('cp-booth').value = info.name;
+      }
+    } else if (boothNoRaw && boothNoRaw.trim()) {
+      hint.textContent = '※C109公式企業ブース番号（1111〜1943 / 2121〜2916 / 111〜913）を入力するとマップと連動します。';
+    } else {
+      hint.textContent = 'ブース番号を選ぶと企業名・マップ位置が自動で連動します。';
+    }
+  }
+
+  function populateCorpDatalist() {
+    const dl = $('c109-corp-list');
+    if (!dl || !window.C109_CORP_DIRECTORY) return;
+    dl.innerHTML = Object.entries(window.C109_CORP_DIRECTORY)
+      .sort((a, b) => Number(a[0]) - Number(b[0]))
+      .map(([no, info]) => `<option value="${esc(no)}">${esc(info.name)}（${esc(info.hall)}）</option>`)
+      .join('');
+  }
+
+  function openCorpModal(corpId, prefillCorp = null) {
     const isEdit = Boolean(corpId);
     const target = isEdit ? state.corporate.find((cp) => cp.id === corpId) : null;
 
     $('modal-corp-title').textContent = isEdit ? '企業ブースを編集' : '企業ブースを追加';
     $('cp-id').value = target ? target.id : '';
-    $('cp-boothNo').value = target ? (target.boothNo || '') : '';
-    $('cp-booth').value = target ? (target.booth || '') : '';
+    $('cp-boothNo').value = target ? (target.boothNo || '') : (prefillCorp ? String(prefillCorp.num) : '');
+    $('cp-booth').value = target ? (target.booth || '') : (prefillCorp ? prefillCorp.name : '');
     $('cp-url').value = target ? (target.url || '') : '';
     $('cp-memo').value = target ? (target.memo || '') : '';
+
+    updateCorpBoothHint($('cp-boothNo').value, false);
 
     editDraft.corpMenus = target && Array.isArray(target.menus) ? [...target.menus] : [];
     renderMenusEditGrid('cp-menus-preview', editDraft.corpMenus);
 
     const itemsBox = $('cp-items-container');
     itemsBox.innerHTML = '';
-    const items = target && target.items && target.items.length ? target.items : [{ name: '', price: '', prio: 'A', status: 'unpurchased' }];
+    const items = target && target.items && target.items.length
+      ? target.items
+      : [{ name: '', price: '', prio: 'A', status: 'unpurchased' }];
     items.forEach((it) => itemsBox.appendChild(createItemEditorRow(it)));
 
     $('btn-delete-corp').classList.toggle('hidden', !isEdit);
     $('modal-corp').classList.remove('hidden');
   }
 
-  /* ==================== モーダル：マップピン詳細 ==================== */
-  function openPinDetailModal(circleId, seqNum) {
-    const c = state.circles.find((x) => x.id === circleId);
-    if (!c) return;
-    $('pin-detail-title').textContent = `#${seqNum} ${c.hall} ${c.space}`;
-    const xHref = safeUrl(c.xurl);
-    const melonHref = safeUrl(c.melonurl);
+  function openCorpDetailModal(entries, titleText) {
+    if (!entries || !entries.length) return;
+    $('pin-detail-title').textContent = titleText || `企業ブース No.${entries[0].corp.boothNo}`;
 
-    $('pin-detail-body').innerHTML = `
-      <div class="entry-top">
-        ${c.cut
-          ? `<div class="cut-thumb" data-action="open-cut-lightbox" data-circle-id="${esc(c.id)}"><img src="${esc(c.cut)}" alt="サークルカット"></div>`
-          : ''
-        }
-        <div class="entry-info">
-          <div class="entry-badges">
-            <span class="prio-badge prio-${esc(c.prio || 'B')}">${esc(c.prio || 'B')}</span>
-            <span class="meta-pill">${esc(c.day)}</span>
-            <span class="meta-pill space-pill">${esc(c.hall)} ${esc(c.space)}</span>
-          </div>
-          <h3 class="entry-name">${esc(c.name)}</h3>
-          ${c.author ? `<div class="entry-author">${esc(c.author)}</div>` : ''}
-          ${(xHref || melonHref) ? `
-            <div class="entry-links">
-              ${xHref ? `<a class="ext-link link-x" href="${esc(xHref)}" target="_blank" rel="noopener noreferrer">𝕏 ↗</a>` : ''}
-              ${melonHref ? `<a class="ext-link link-melon" href="${esc(melonHref)}" target="_blank" rel="noopener noreferrer">🍈 メロン ↗</a>` : ''}
+    $('pin-detail-body').innerHTML = entries.map(({ corp: cp, num }) => {
+      const href = safeUrl(cp.url);
+      const resolved = resolveCorpBooth(cp);
+      return `
+        <div class="seat-detail-block" style="padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:10px;">
+          <div class="entry-info">
+            <div class="entry-badges">
+              <span class="num-pill">#${num}</span>
+              <span class="meta-pill space-pill">No.${esc(cp.boothNo)}</span>
+              ${resolved ? `<span class="meta-pill">${esc(resolved.hall)}</span>` : ''}
             </div>
-          ` : ''}
-          ${c.memo ? `<div class="entry-memo">${esc(c.memo)}</div>` : ''}
+            <div class="entry-title-row">
+              <h3 class="entry-name">${esc(cp.booth)}</h3>
+              <button type="button" class="btn-secondary btn-xs" data-action="edit-corp-from-detail" data-corp-id="${esc(cp.id)}">編集</button>
+            </div>
+            ${href ? `<div class="entry-links"><a class="ext-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">🔗 公式 / X ↗</a></div>` : ''}
+            ${cp.memo ? `<div class="entry-memo">${esc(cp.memo)}</div>` : ''}
+          </div>
+          ${renderMenusStrip('corporate', cp.id, cp.menus)}
+          ${renderWishlistHtml('corporate', cp.id, cp.items)}
         </div>
-      </div>
-      ${renderMenusStrip('circle', c.id, c.menus)}
-      ${renderWishlistHtml('circle', c.id, c.items)}
-      <div class="modal-footer">
-        <button type="button" class="btn-secondary" data-close-modal="modal-pin-detail">閉じる</button>
-        <button type="button" class="btn-primary" id="btn-pin-detail-edit">このサークルを編集</button>
+      `;
+    }).join('') + `
+      <div class="modal-footer" style="border-top:none;padding-top:0;margin-top:0;">
+        <button type="button" class="btn-secondary" data-close-modal="modal-pin-detail" style="margin-left:auto;">閉じる</button>
       </div>
     `;
 
-    $('btn-pin-detail-edit').addEventListener('click', () => {
-      $('modal-pin-detail').classList.add('hidden');
-      openCircleModal(c.id);
-    });
-    $('modal-pin-detail').dataset.circleId = circleId;
-    $('modal-pin-detail').dataset.seqNum = String(seqNum);
+    $('modal-pin-detail').dataset.detailKind = 'corporate';
+    $('modal-pin-detail').dataset.circleIds = entries.map((e) => e.corp.id).join(',');
+    $('modal-pin-detail').dataset.seqNums = entries.map((e) => e.num).join(',');
+    $('modal-pin-detail').dataset.titleText = $('pin-detail-title').textContent;
+    $('modal-pin-detail').classList.remove('hidden');
+  }
+
+  /* ==================== モーダル：席詳細（同一机に複数サークル対応） ==================== */
+  function openSeatDetailModal(entries, titleText) {
+    if (!entries || !entries.length) return;
+    $('pin-detail-title').textContent = titleText || `#${entries[0].num} ${entries[0].circle.hall} ${entries[0].circle.space}`;
+
+    $('pin-detail-body').innerHTML = entries.map(({ circle: c, num }) => {
+      const xHref = safeUrl(c.xurl);
+      const melonHref = safeUrl(c.melonurl);
+      return `
+        <div class="seat-detail-block" style="padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:10px;">
+          <div class="entry-top">
+            ${c.cut ? `<div class="cut-thumb" data-action="open-cut-lightbox" data-circle-id="${esc(c.id)}"><img src="${esc(c.cut)}" alt="サークルカット"></div>` : ''}
+            <div class="entry-info">
+              <div class="entry-badges">
+                <span class="num-pill">#${num}</span>
+                <span class="prio-badge prio-${esc(c.prio || 'B')}">${esc(c.prio || 'B')}</span>
+                <span class="meta-pill">${esc(c.day)}</span>
+                <span class="meta-pill space-pill">${esc(c.hall)} ${esc(c.space)}</span>
+              </div>
+              <div class="entry-title-row">
+                <div>
+                  <h3 class="entry-name">${esc(c.name)}</h3>
+                  ${c.author ? `<div class="entry-author">${esc(c.author)}</div>` : ''}
+                </div>
+                <button type="button" class="btn-secondary btn-xs" data-action="edit-circle-from-detail" data-circle-id="${esc(c.id)}">編集</button>
+              </div>
+              ${(xHref || melonHref) ? `
+                <div class="entry-links">
+                  ${xHref ? `<a class="ext-link link-x" href="${esc(xHref)}" target="_blank" rel="noopener noreferrer">𝕏 ↗</a>` : ''}
+                  ${melonHref ? `<a class="ext-link link-melon" href="${esc(melonHref)}" target="_blank" rel="noopener noreferrer">🍈 メロン ↗</a>` : ''}
+                </div>
+              ` : ''}
+              ${c.memo ? `<div class="entry-memo">${esc(c.memo)}</div>` : ''}
+            </div>
+          </div>
+          ${renderMenusStrip('circle', c.id, c.menus)}
+          ${renderWishlistHtml('circle', c.id, c.items)}
+        </div>
+      `;
+    }).join('') + `
+      <div class="modal-footer" style="border-top:none;padding-top:0;margin-top:0;">
+        <button type="button" class="btn-secondary" data-close-modal="modal-pin-detail" style="margin-left:auto;">閉じる</button>
+      </div>
+    `;
+
+    $('modal-pin-detail').dataset.detailKind = 'circle';
+    $('modal-pin-detail').dataset.circleIds = entries.map((e) => e.circle.id).join(',');
+    $('modal-pin-detail').dataset.seqNums = entries.map((e) => e.num).join(',');
+    $('modal-pin-detail').dataset.titleText = $('pin-detail-title').textContent;
     $('modal-pin-detail').classList.remove('hidden');
   }
 
@@ -1122,65 +2091,237 @@
     await dbPut(store, entry);
 
     renderHeaderSummary();
-    if (entryType === 'corporate') renderCorporateTab();
-    else {
+    if (entryType === 'corporate') {
+      renderCorporateTab();
+      renderMapTab();
+    } else {
       renderCirclesTab();
       renderMapTab();
     }
     renderBudgetTab();
 
-    // ピン詳細モーダルが開いていれば最新状態へ反映
     const pinModal = $('modal-pin-detail');
-    if (!pinModal.classList.contains('hidden') && pinModal.dataset.circleId === entryId) {
-      openPinDetailModal(entryId, Number(pinModal.dataset.seqNum));
+    if (!pinModal.classList.contains('hidden')) {
+      const ids = (pinModal.dataset.circleIds || '').split(',').filter(Boolean);
+      const nums = (pinModal.dataset.seqNums || '').split(',').map(Number);
+      if (ids.includes(entryId)) {
+        if (pinModal.dataset.detailKind === 'corporate') {
+          const entries = ids.map((id, i) => ({
+            corp: state.corporate.find((x) => x.id === id),
+            num: nums[i]
+          })).filter((e) => e.corp);
+          openCorpDetailModal(entries, pinModal.dataset.titleText);
+        } else {
+          const entries = ids.map((id, i) => ({
+            circle: state.circles.find((x) => x.id === id),
+            num: nums[i]
+          })).filter((e) => e.circle);
+          openSeatDetailModal(entries, pinModal.dataset.titleText);
+        }
+      }
     }
   }
 
-  /* ==================== PDF出力・印刷 ==================== */
+  /* ==================== PDF出力・印刷（データ駆動ベクター色塗りマップ） ==================== */
+  function buildPrintVectorSvg(group, seatMap) {
+    const data = window.C109_MAP_DATA && window.C109_MAP_DATA[group];
+    if (!data) return '';
+    const [vx, vy, vw, vh] = data.vb;
+    const hallTitleFs = Math.round(Math.min(vw, vh) * 0.028);
+    const badgeFs = Math.round(Math.min(vw, vh) * 0.0175);
+
+    const parts = [];
+    parts.push(`<svg class="cm-svg" xmlns="${SVG_NS}" viewBox="${vx} ${vy} ${vw} ${vh}">`);
+    parts.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="#ffffff"/>`);
+    if (data.gy && data.gy.length) {
+      parts.push('<g fill="#e2e8f0" stroke="#cbd5e1" stroke-width="2">' + data.gy.map((d) => `<path d="${d}"/>`).join('') + '</g>');
+    }
+    if (data.ln && data.ln.length) {
+      parts.push('<g fill="none" stroke="#94a3b8" stroke-dasharray="16 10">' + data.ln.map(([sw, d]) => `<path d="${d}" stroke-width="${sw}"/>`).join('') + '</g>');
+    }
+    if (data.dk && data.dk.length) {
+      parts.push('<g fill="#334155">' + data.dk.map((d) => `<path d="${d}"/>`).join('') + '</g>');
+    }
+    if (data.hallLabels && data.hallLabels.length) {
+      parts.push('<g>' + data.hallLabels.map((hl) =>
+        `<text x="${hl.x}" y="${hl.y}" font-size="${hallTitleFs}" font-weight="900" fill="#1e3a8a" opacity="0.28" text-anchor="middle" dominant-baseline="central">${esc(hl.text)}</text>`
+      ).join('') + '</g>');
+    }
+
+    // All desks / corporate booths, with target seats filled solidly in priority colors
+    parts.push('<g>');
+    for (const d of data.desks) {
+      const [x, y, w, h, blk, num, isWall, corpName] = d;
+      const key = `${blk}:${num}`;
+      const info = seatMap.get(key);
+      if (info) {
+        const col = PRIO_COLORS[info.topPrio] || PRIO_COLORS.B;
+        parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${data.isCorporate ? 6 : 0}" fill="${col.fill}" stroke="${col.stroke}" stroke-width="4"/>`);
+      } else if (data.isCorporate) {
+        parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="#eef2ff" stroke="#6366f1" stroke-width="2.5"/>`);
+        const numFs = Math.max(12, Math.min(w * 0.25, h * 0.34, 26)).toFixed(1);
+        parts.push(`<text x="${(x + w / 2).toFixed(1)}" y="${(y + h / 2).toFixed(1)}" font-size="${numFs}" font-weight="700" fill="#475569" text-anchor="middle" dominant-baseline="central">${num}</text>`);
+      } else {
+        const fill = isWall ? '#fef3c7' : '#ffffff';
+        const stroke = isWall ? '#d97706' : '#94a3b8';
+        parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      }
+    }
+    parts.push('</g>');
+
+    // Block labels
+    parts.push('<g>' + data.lab.map(([x, y, sz, text]) =>
+      `<text x="${x}" y="${y}" font-size="${sz}" font-weight="900" fill="#0f172a" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#ffffff" stroke-width="12" stroke-linejoin="round">${esc(text)}</text>`
+    ).join('') + '</g>');
+
+    // Colored seat halos & matching sequence numbers (1, 2, 3...)
+    parts.push('<g>');
+    for (const info of seatMap.values()) {
+      const [x, y, w, h] = info.desk;
+      const col = PRIO_COLORS[info.topPrio] || PRIO_COLORS.B;
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      parts.push(`<rect x="${(x - 10).toFixed(1)}" y="${(y - 10).toFixed(1)}" width="${(w + 20).toFixed(1)}" height="${(h + 20).toFixed(1)}" rx="6" fill="none" stroke="${col.fill}" stroke-width="8" stroke-opacity="0.55"/>`);
+      parts.push(`<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${badgeFs}" font-weight="900" fill="#ffffff" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#0f172a" stroke-width="8" stroke-linejoin="round">${esc(info.label)}</text>`);
+    }
+    parts.push('</g>');
+    parts.push('</svg>');
+    return parts.join('');
+  }
+
   async function handlePrintPDF() {
+    const printCorporate = state.activeTab === 'corporate'
+      || (state.activeTab === 'map' && isCorporateMapGroup(state.activeMapGroup));
+
+    if (printCorporate) {
+      const filteredCorp = getFilteredCorporate();
+      if (!filteredCorp.length) {
+        showToast('印刷対象の企業ブースがありません');
+        return;
+      }
+      const allCorpItems = [];
+      filteredCorp.forEach((cp) => { for (const it of cp.items || []) allCorpItems.push(it); });
+      const stats = calcStatsForItems(allCorpItems);
+      const nowStr = new Date().toLocaleString('ja-JP');
+
+      const mapSections = [];
+      for (const group of ['企業 西3-4', '企業 南3-4']) {
+        if (isUsingDataMap(group)) {
+          const { seatMap } = buildCorpHighlightMap(filteredCorp, group);
+          if (seatMap.size > 0) {
+            mapSections.push(`
+              <section class="print-map-section">
+                <h2 class="print-map-title">企業ブース配置図：${esc(group)}（${seatMap.size}ブース）</h2>
+                <div class="print-map-box">${buildPrintVectorSvg(group, seatMap)}</div>
+                <div class="print-legend">
+                  <span>■ ブース色塗り（商品の最高優先度）: 赤=S / 橙=A / 緑=B / 灰=C</span>
+                  <span>■ 番号は下のリスト番号（1, 2, 3...）と一致しています</span>
+                </div>
+              </section>
+            `);
+          }
+        }
+      }
+
+      const rowsHtml = filteredCorp.map((cp, idx) => {
+        const num = idx + 1;
+        const prio = getCorpTopPrio(cp.items);
+        const resolved = resolveCorpBooth(cp);
+        const itemsHtml = (cp.items && cp.items.length)
+          ? cp.items.map((it) => {
+              const st = STATUS_LABELS[it.status] || '未購入';
+              const doneCls = it.status !== 'unpurchased' ? 'print-item-done' : '';
+              return `<div class="print-item-line ${doneCls}"><span>[${esc(it.prio || 'B')}] ${esc(it.name)}</span><span style="white-space:nowrap;">${yen(it.price)}（${esc(st)}）</span></div>`;
+            }).join('')
+          : '<span style="color:#64748b;">未登録</span>';
+        return `
+          <tr>
+            <td style="text-align:center;width:32px;"><span class="print-num-badge prio-${esc(prio)}">${num}</span></td>
+            <td style="white-space:nowrap;width:96px;"><strong>No.${esc(cp.boothNo)}</strong><br><span style="color:#475569;">${esc(resolved ? resolved.hall : '企業')}</span></td>
+            <td style="width:140px;"><strong>${esc(cp.booth)}</strong></td>
+            <td>${itemsHtml}</td>
+            <td style="width:110px;">${esc(cp.memo || '')}</td>
+          </tr>
+        `;
+      }).join('');
+
+      $('print-area').innerHTML = `
+        <div class="print-header">
+          <div>
+            <h1>コミケ企業ブース買い物リスト＆配置マップ</h1>
+            <div class="print-meta">出力日時: ${esc(nowStr)}</div>
+          </div>
+          <div class="print-meta" style="text-align:right;">
+            対象: <strong>${filteredCorp.length}ブース</strong><br>
+            残り: <strong>${yen(stats.remaining)}</strong> / 有効計: ${yen(stats.effectiveTotal)}
+          </div>
+        </div>
+        ${mapSections.join('')}
+        <section class="print-list-section">
+          <h2 class="print-map-title">企業ブース買い物リスト（番号はマップ色塗りブースと一致）</h2>
+          <table class="print-table">
+            <thead><tr><th>No</th><th>ブース番号</th><th>企業名</th><th>欲しいもの（[優先度] 商品名 / 金額 / 状態）</th><th>メモ</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </section>
+      `;
+      window.print();
+      return;
+    }
+
     const filtered = getFilteredCircles();
     if (!filtered.length) {
       showToast('印刷対象のサークルがありません（絞り込み条件を確認してください）');
       return;
     }
 
-    // マップエリアごとにピンをグルーピング（番号は filtered の idx + 1 で完全一致）
-    const areaMapBuckets = new Map();
     const filteredItems = [];
-
-    filtered.forEach((c, idx) => {
-      const seqNum = idx + 1;
-      for (const it of c.items || []) filteredItems.push(it);
-      if (c.pin && c.pin.group && typeof c.pin.x === 'number' && typeof c.pin.y === 'number') {
-        const { src } = getMapSource(c.pin.group);
-        if (src) {
-          if (!areaMapBuckets.has(c.pin.group)) {
-            areaMapBuckets.set(c.pin.group, { group: c.pin.group, src, pins: [] });
-          }
-          areaMapBuckets.get(c.pin.group).pins.push({ circle: c, num: seqNum });
-        }
-      }
-    });
-
+    filtered.forEach((c) => { for (const it of c.items || []) filteredItems.push(it); });
     const stats = calcStatsForItems(filteredItems);
     const nowStr = new Date().toLocaleString('ja-JP');
 
-    const mapsHtml = Array.from(areaMapBuckets.values()).map((bucket) => `
-      <section class="print-map-section">
-        <h2 class="print-map-title">配置図マップ：${esc(bucket.group)}（${bucket.pins.length}サークル）</h2>
-        <div class="print-map-box">
-          <img src="${esc(bucket.src)}" alt="${esc(bucket.group)} 配置図">
-          ${bucket.pins.map(({ circle, num }) => `
-            <span class="print-pin prio-${esc(circle.prio || 'B')}"
-              style="left:${circle.pin.x}%;top:${circle.pin.y}%;">${num}</span>
-          `).join('')}
-        </div>
-        <div class="print-legend">
-          <span>■ ピン色（サークル優先度）: 赤=S / 橙=A / 緑=B / 灰=C</span>
-          <span>■ ピンの番号は下のリスト番号（1, 2, 3...）と一致しています</span>
-        </div>
-      </section>
-    `).join('');
+    const mapSections = [];
+    for (const group of MAP_GROUPS) {
+      if (isCorporateMapGroup(group)) continue;
+      if (isUsingDataMap(group)) {
+        const { seatMap } = buildSeatHighlightMap(filtered, group);
+        if (seatMap.size > 0) {
+          const totalC = Array.from(seatMap.values()).reduce((s, v) => s + v.entries.length, 0);
+          mapSections.push(`
+            <section class="print-map-section">
+              <h2 class="print-map-title">配置図マップ：${esc(group)}（${seatMap.size}席 / ${totalC}サークル）</h2>
+              <div class="print-map-box">
+                ${buildPrintVectorSvg(group, seatMap)}
+              </div>
+              <div class="print-legend">
+                <span>■ 席の色塗り（サークル優先度）: 赤=S / 橙=A / 緑=B / 灰=C</span>
+                <span>■ 席の番号は下のリスト番号（1, 2, 3...）と一致しています</span>
+              </div>
+            </section>
+          `);
+        }
+      } else if (state.maps[group]) {
+        const pins = [];
+        filtered.forEach((c, idx) => {
+          if (c.pin && c.pin.group === group && typeof c.pin.x === 'number') {
+            pins.push({ circle: c, num: idx + 1 });
+          }
+        });
+        if (pins.length) {
+          mapSections.push(`
+            <section class="print-map-section">
+              <h2 class="print-map-title">配置図マップ：${esc(group)}（${pins.length}サークル）</h2>
+              <div class="print-map-box">
+                <img src="${esc(state.maps[group])}" alt="${esc(group)} 配置図">
+                ${pins.map(({ circle, num }) => `
+                  <span class="print-pin prio-${esc(circle.prio || 'B')}" style="left:${circle.pin.x}%;top:${circle.pin.y}%;">${num}</span>
+                `).join('')}
+              </div>
+            </section>
+          `);
+        }
+      }
+    }
 
     const rowsHtml = filtered.map((c, idx) => {
       const num = idx + 1;
@@ -1197,7 +2338,8 @@
           }).join('')
         : '<span style="color:#64748b;">未登録</span>';
 
-      const pinNote = c.pin && c.pin.group ? `${esc(c.pin.group)}` : '未配置';
+      const resolved = resolveCircleSeat(c);
+      const locNote = resolved ? `${resolved.group}` : (c.pin && c.pin.group ? c.pin.group : '未配置');
       return `
         <tr>
           <td style="text-align:center;width:32px;">
@@ -1205,7 +2347,7 @@
           </td>
           <td style="white-space:nowrap;width:92px;">
             <strong>${esc(c.hall)} ${esc(c.space)}</strong><br>
-            <span style="color:#475569;">${esc(c.day)} / ${pinNote}</span>
+            <span style="color:#475569;">${esc(c.day)} / ${esc(locNote)}</span>
           </td>
           <td style="width:130px;">
             <strong>${esc(c.name)}</strong>
@@ -1230,9 +2372,9 @@
           残り: <strong>${yen(stats.remaining)}</strong> / 有効計: ${yen(stats.effectiveTotal)}
         </div>
       </div>
-      ${mapsHtml || '<p style="font-size:11px;color:#475569;margin:0 0 10px;">※対象サークルにマップピンが設定されていないため、リストのみ出力します。</p>'}
+      ${mapSections.join('') || '<p style="font-size:11px;color:#475569;margin:0 0 10px;">※対象サークルにマップ席が設定されていないため、リストのみ出力します。</p>'}
       <section class="print-list-section">
-        <h2 class="print-map-title">サークル買い物リスト（番号はマップピンと一致）</h2>
+        <h2 class="print-map-title">サークル買い物リスト（番号はマップ色塗り席と一致）</h2>
         <table class="print-table">
           <thead>
             <tr>
@@ -1249,14 +2391,10 @@
       </section>
     `;
 
-    // 印刷前にマップ画像の読み込み完了を待つ
     const imgs = Array.from(printArea.querySelectorAll('img'));
     await Promise.all(imgs.map((img) => {
       if (img.complete && img.naturalWidth > 0) return Promise.resolve();
-      return new Promise((res) => {
-        img.onload = res;
-        img.onerror = res;
-      });
+      return new Promise((res) => { img.onload = res; img.onerror = res; });
     }));
 
     window.print();
@@ -1265,14 +2403,13 @@
   /* ==================== JSON エクスポート / インポート ==================== */
   function handleExportJSON() {
     const payload = {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       circles: state.circles,
       corporate: state.corporate,
       maps: state.maps
     };
-    const jsonStr = JSON.stringify(payload, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
@@ -1291,8 +2428,7 @@
   async function handleImportJSON(file) {
     if (!file) return;
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
+      const parsed = JSON.parse(await file.text());
       if (!parsed || (!Array.isArray(parsed.circles) && !Array.isArray(parsed.corporate))) {
         throw new Error('有効なコミケメモJSON形式ではありません。');
       }
@@ -1318,106 +2454,160 @@
 
   /* ==================== サンプルデータ ==================== */
   async function loadSampleData() {
-    const samples = [
-      {
+    const makeSample = (day, hall, space, name, author, prio, memo, items, xurl = '', melonurl = '') => {
+      const s = lookupC109Seat(space, HALL_TO_GROUP[hall]);
+      return {
         id: newId('c'),
-        day: '1日目',
-        hall: '東1',
-        space: 'ア-01a',
-        name: 'サンプル壁サークル',
-        author: '見本太郎',
-        prio: 'S',
-        xurl: 'https://x.com/',
-        melonurl: 'https://www.melonbooks.co.jp/',
-        memo: '開場ダッシュ最優先！新刊セットは1人1部まで',
-        cut: '',
-        menus: [],
-        pin: lookupC109Pin('ア-01a', '東1-3') || { group: '東1-3', x: 92, y: 15 },
-        items: [
+        day, hall, space, name, author, prio, xurl, melonurl, memo,
+        cut: '', menus: [],
+        seat: s ? { group: s.group, block: s.block, num: s.num } : null,
+        pin: s ? s.pin : null,
+        items
+      };
+    };
+
+    const samples = [
+      makeSample('1日目', '東1', 'ア-01a', 'サンプル壁サークル', '見本太郎', 'S',
+        '開場ダッシュ最優先！新刊セットは1人1部まで',
+        [
           { name: '新刊会場限定セット', price: 2500, prio: 'S', status: 'unpurchased' },
           { name: 'アクリルスタンド', price: 1500, prio: 'A', status: 'unpurchased' }
-        ]
-      },
-      {
-        id: newId('c'),
-        day: '1日目',
-        hall: '東2',
-        space: 'ス-15a',
-        name: '蒼天イラスト工房',
-        author: 'アオ',
-        prio: 'A',
-        xurl: '',
-        melonurl: '',
-        memo: '既刊の総集編もチェック',
-        cut: '',
-        menus: [],
-        pin: lookupC109Pin('ス-15a', '東1-3') || { group: '東1-3', x: 50, y: 50 },
-        items: [
+        ], 'https://x.com/', 'https://www.melonbooks.co.jp/'),
+      makeSample('1日目', '東2', 'ス-15a', '蒼天イラスト工房', 'アオ', 'A',
+        '既刊の総集編もチェック',
+        [
           { name: 'イラスト集 Vol.4', price: 1000, prio: 'A', status: 'unpurchased' },
           { name: '既刊総集編', price: 1500, prio: 'B', status: 'purchased' }
-        ]
-      },
-      {
-        id: newId('c'),
-        day: '2日目',
-        hall: '東7',
-        space: 'W-40a',
-        name: '東7ゲーム研究会',
-        author: 'ナナ',
-        prio: 'B',
-        xurl: '',
-        melonurl: '',
-        memo: '午後でも余裕ありそう',
-        cut: '',
-        menus: [],
-        pin: lookupC109Pin('W-40a', '東7') || { group: '東7', x: 75, y: 80 },
-        items: [
+        ]),
+      makeSample('2日目', '東7', 'W-40a', '東7ゲーム研究会', 'ナナ', 'B',
+        '午後でも余裕ありそう',
+        [
           { name: '攻略＆設定資料集', price: 1200, prio: 'B', status: 'unpurchased' },
           { name: 'ポストカードセット', price: 500, prio: 'C', status: 'soldout' }
+        ]),
+      makeSample('3日目', '西1', 'あ-12a', '西ホール創作堂', 'ニシムラ', 'S',
+        '西館移動後すぐに向かう',
+        [
+          { name: '冬コミ新刊フルセット', price: 3000, prio: 'S', status: 'unpurchased' }
+        ])
+    ];
+
+    const sampleCorps = [
+      {
+        id: newId('cp'),
+        booth: 'Yostar',
+        boothNo: '1111',
+        url: 'https://www.yostar.co.jp/',
+        menus: [],
+        memo: '西3ホール最大手！午前中に待機列を確認',
+        items: [
+          { name: 'C109限定グッズセット', price: 4500, prio: 'S', status: 'unpurchased' },
+          { name: 'アクリルスタンド', price: 1500, prio: 'B', status: 'unpurchased' }
         ]
       },
       {
-        id: newId('c'),
-        day: '3日目',
-        hall: '西1',
-        space: 'あ-12a',
-        name: '西ホール創作堂',
-        author: 'ニシムラ',
-        prio: 'S',
-        xurl: '',
-        melonurl: '',
-        memo: '西館移動後すぐに向かう',
-        cut: '',
+        id: newId('cp'),
+        booth: '『崩壊：スターレイル』&『ゼンレスゾーンゼロ』物販ブース',
+        boothNo: '2511',
+        url: 'https://www.comiket.co.jp/',
         menus: [],
-        pin: lookupC109Pin('あ-12a', '西1-2') || { group: '西1-2', x: 30, y: 85 },
+        memo: '南4ホール物販（展示は2621）',
         items: [
-          { name: '冬コミ新刊フルセット', price: 3000, prio: 'S', status: 'unpurchased' }
+          { name: '限定タペストリー', price: 4000, prio: 'A', status: 'unpurchased' },
+          { name: 'クリアファイルセット', price: 1000, prio: 'C', status: 'unpurchased' }
         ]
       }
     ];
 
-    const sampleCorp = {
-      id: newId('cp'),
-      booth: 'サンプル企業スタジオ',
-      boothNo: '1234',
-      url: 'https://www.comiket.co.jp/',
-      menus: [],
-      memo: '午前中に整理券状況を確認',
-      items: [
-        { name: 'C109限定タペストリー', price: 4000, prio: 'A', status: 'unpurchased' },
-        { name: 'クリアファイルセット', price: 1000, prio: 'C', status: 'unpurchased' }
-      ]
-    };
-
     for (const c of samples) await dbPut('circles', c);
-    await dbPut('corporate', sampleCorp);
+    for (const cp of sampleCorps) await dbPut('corporate', cp);
     await loadAllFromDB();
     renderAll();
-    showToast('C109サンプルデータを追加しました');
+    showToast('C109サンプルデータ（サークル＋企業ブース）を追加しました');
   }
 
   /* ==================== イベント登録 ==================== */
   function bindEvents() {
+    // データ駆動SVGマップビューワーを2箇所初期化（メインマップタブ & 編集モーダル）
+    mainMapViewer = createSvgMapViewer($('map-svg-container'), {
+      onZoomChange(pct) {
+        $('map-zoom-label').textContent = `${pct}%`;
+      },
+      onDeskTap(group, block, num, desk) {
+        if (isCorporateMapGroup(group)) {
+          const filteredCorp = getFilteredCorporate();
+          const { seatMap } = buildCorpHighlightMap(filteredCorp, group);
+          const key = `企:${num}`;
+          const hit = seatMap.get(key);
+          if (hit && hit.entries.length) {
+            $('map-desk-bar').classList.add('hidden');
+            state.focusedSeatKey = key;
+            mainMapViewer.updateSeats(seatMap, { focusedKey: key });
+            const corpName = desk[7] || hit.entries[0].corp.booth;
+            openCorpDetailModal(hit.entries, `${desk[8] || group} No.${num} ${corpName}`);
+          } else {
+            const corpName = desk[7] || `企業ブース ${num}`;
+            const hallName = desk[8] || group;
+            state.selectedEmptyDesk = { isCorporate: true, group, num, name: corpName, hall: hallName };
+            $('map-desk-bar-label').textContent = `${hallName} No.${num}：${corpName}`;
+            $('btn-desk-add-circle').textContent = '＋ 企業リストに追加';
+            $('map-desk-bar').classList.remove('hidden');
+          }
+          return;
+        }
+
+        const filtered = getFilteredCircles();
+        const { seatMap } = buildSeatHighlightMap(filtered, group);
+        const key = `${block}:${num}`;
+        const hit = seatMap.get(key);
+        if (hit && hit.entries.length) {
+          $('map-desk-bar').classList.add('hidden');
+          state.focusedSeatKey = key;
+          mainMapViewer.updateSeats(seatMap, { focusedKey: key });
+          const title = `${group} ${formatSpaceNum(block, num)}（${hit.entries.length}サークル）`;
+          openSeatDetailModal(hit.entries, title);
+        } else {
+          const hall = inferHallFromDesk(group, desk);
+          state.selectedEmptyDesk = { isCorporate: false, group, block, num, hall };
+          $('map-desk-bar-label').textContent = `${hall} ${formatSpaceNum(block, num)}（未登録の席）`;
+          $('btn-desk-add-circle').textContent = '＋ この席に追加';
+          $('map-desk-bar').classList.remove('hidden');
+        }
+      }
+    });
+
+    pickerMapViewer = createSvgMapViewer($('picker-svg-container'), {
+      onZoomChange(pct) {
+        $('picker-zoom-label').textContent = `${pct}%`;
+      },
+      onDeskTap(group, block, num, desk) {
+        editDraft.circleSeat = { group, block, num };
+        editDraft.circlePin = deskToPercent(group, desk);
+        const inferredHall = inferHallFromDesk(group, desk);
+        $('c-hall').value = inferredHall;
+        // 配置スペースが空、または末尾の a/b を維持してスペース番号を自動反映
+        const curSpace = $('c-space').value.trim();
+        const suffixMatch = curSpace.match(/([ab]+)$/i);
+        const suffix = suffixMatch ? suffixMatch[1].toLowerCase() : 'a';
+        $('c-space').value = `${formatSpaceNum(block, num)}${suffix}`;
+        renderPickerMap();
+        showToast(`${inferredHall} ${formatSpaceNum(block, num)} を選択しました`, 1600);
+      }
+    });
+
+    // 空席 / 未登録企業ブースバーのボタン
+    $('btn-desk-add-circle').addEventListener('click', () => {
+      const d = state.selectedEmptyDesk;
+      $('map-desk-bar').classList.add('hidden');
+      if (!d) return;
+      if (d.isCorporate) openCorpModal(null, d);
+      else openCircleModal(null, d);
+    });
+    $('btn-desk-bar-close').addEventListener('click', () => {
+      $('map-desk-bar').classList.add('hidden');
+      state.selectedEmptyDesk = null;
+    });
+
     // タブ切り替え
     document.querySelectorAll('.bottom-nav .nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1473,26 +2663,35 @@
     });
     $('btn-add-corp').addEventListener('click', () => openCorpModal(null));
 
-    // マップエリア切替＆ズーム＆画像登録
+    // マップエリア切替＆ズーム＆画像差替
     $('map-area-tabs').addEventListener('click', (e) => {
       const btn = e.target.closest('.area-pill');
       if (!btn) return;
       state.activeMapGroup = btn.dataset.group;
-      state.mapZoom = 1;
-      renderMapTab();
+      state.focusedSeatKey = null;
+      state.imgMapZoom = 1;
+      $('map-desk-bar').classList.add('hidden');
+      renderMapTab({ resetCamera: true });
     });
 
     $('btn-map-zoom-in').addEventListener('click', () => {
-      state.mapZoom = Math.min(4, +(state.mapZoom + 0.5).toFixed(2));
-      renderMapTab();
+      if (isUsingDataMap(state.activeMapGroup)) mainMapViewer.zoomBy(1.45);
+      else { state.imgMapZoom = Math.min(4, +(state.imgMapZoom + 0.5).toFixed(2)); renderMapTab(); }
     });
     $('btn-map-zoom-out').addEventListener('click', () => {
-      state.mapZoom = Math.max(1, +(state.mapZoom - 0.5).toFixed(2));
-      renderMapTab();
+      if (isUsingDataMap(state.activeMapGroup)) mainMapViewer.zoomBy(1 / 1.45);
+      else { state.imgMapZoom = Math.max(1, +(state.imgMapZoom - 0.5).toFixed(2)); renderMapTab(); }
     });
     $('btn-map-zoom-reset').addEventListener('click', () => {
-      state.mapZoom = 1;
-      renderMapTab();
+      state.focusedSeatKey = null;
+      if (isUsingDataMap(state.activeMapGroup)) {
+        state.activeZoneId = 'all';
+        mainMapViewer.resetView();
+        renderMapTab();
+      } else {
+        state.imgMapZoom = 1;
+        renderMapTab();
+      }
     });
 
     $('input-map-upload').addEventListener('change', async (e) => {
@@ -1504,9 +2703,9 @@
         const dataUrl = await compressImageFile(file, 2200, 0.86);
         state.maps[state.activeMapGroup] = dataUrl;
         await dbPut('maps', { group: state.activeMapGroup, dataUrl });
-        renderMapTab();
+        renderMapTab({ resetCamera: true });
         renderDataTab();
-        showToast(`${state.activeMapGroup} のマップ画像を更新しました`);
+        showToast(`${state.activeMapGroup} のマップ画像を登録しました`);
       } catch (err) {
         alert(`マップ画像の保存に失敗しました: ${err.message}`);
       }
@@ -1514,15 +2713,15 @@
 
     $('btn-map-reset-default').addEventListener('click', async () => {
       const group = state.activeMapGroup;
-      if (!confirm(`${group} のカスタム画像を解除し、C109標準マップに戻しますか？`)) return;
+      if (!confirm(`${group} のカスタム画像を解除し、C109データ表示（席色塗り）に戻しますか？`)) return;
       delete state.maps[group];
       await dbDelete('maps', group);
-      renderMapTab();
+      renderMapTab({ resetCamera: true });
       renderDataTab();
-      showToast(`${group} を標準マップに戻しました`);
+      showToast(`${group} をデータ表示に戻しました`);
     });
 
-    // グローバルイベント委譲（一覧カード・マップピン・ピン詳細内の操作）
+    // グローバルイベント委譲
     document.addEventListener('click', async (e) => {
       const closeBtn = e.target.closest('[data-close-modal]');
       if (closeBtn) {
@@ -1536,8 +2735,26 @@
 
       if (action === 'edit-circle') {
         openCircleModal(actionEl.dataset.circleId);
+      } else if (action === 'edit-circle-from-detail') {
+        $('modal-pin-detail').classList.add('hidden');
+        openCircleModal(actionEl.dataset.circleId);
       } else if (action === 'edit-corp') {
         openCorpModal(actionEl.dataset.corpId);
+      } else if (action === 'edit-corp-from-detail') {
+        $('modal-pin-detail').classList.add('hidden');
+        openCorpModal(actionEl.dataset.corpId);
+      } else if (action === 'jump-corp-map') {
+        const cp = state.corporate.find((x) => x.id === actionEl.dataset.corpId);
+        const resolved = cp && resolveCorpBooth(cp);
+        if (resolved) {
+          state.activeMapGroup = resolved.group;
+          state.activeTab = 'map';
+          state.focusedSeatKey = `企:${resolved.num}`;
+          document.querySelectorAll('.bottom-nav .nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'map'));
+          document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === 'tab-map'));
+          renderMapTab({ resetCamera: false });
+          requestAnimationFrame(() => mainMapViewer.focusOnDesks([resolved.desk], 0.45));
+        }
       } else if (action === 'toggle-bought') {
         const entryType = actionEl.dataset.entryType;
         const entryId = actionEl.dataset.entryId;
@@ -1559,24 +2776,42 @@
           openLightbox(entry.menus, Number(actionEl.dataset.imgIdx) || 0, `${title}（お品書き）`);
         }
       } else if (action === 'open-pin-detail') {
-        openPinDetailModal(actionEl.dataset.circleId, Number(actionEl.dataset.seqNum));
+        const c = state.circles.find((x) => x.id === actionEl.dataset.circleId);
+        if (c) openSeatDetailModal([{ circle: c, num: Number(actionEl.dataset.seqNum) }]);
+      } else if (action === 'focus-seat') {
+        const seatKey = actionEl.dataset.seatKey;
+        const group = state.activeMapGroup;
+        const desk = seatIndex[group] && seatIndex[group][seatKey];
+        if (desk) {
+          state.focusedSeatKey = seatKey;
+          state.activeZoneId = '';
+          renderMapTab();
+          mainMapViewer.focusOnDesks([desk], 0.45);
+        }
       } else if (action === 'jump-map') {
         const c = state.circles.find((x) => x.id === actionEl.dataset.circleId);
-        if (c && c.pin && c.pin.group) {
-          state.activeMapGroup = c.pin.group;
+        if (!c) return;
+        const resolved = resolveCircleSeat(c);
+        const targetGroup = (resolved && resolved.group) || (c.pin && c.pin.group) || HALL_TO_GROUP[c.hall];
+        if (targetGroup) {
+          state.activeMapGroup = targetGroup;
           state.activeTab = 'map';
+          state.focusedSeatKey = resolved ? `${resolved.block}:${resolved.num}` : null;
           document.querySelectorAll('.bottom-nav .nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'map'));
           document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === 'tab-map'));
-          renderMapTab();
+          renderMapTab({ resetCamera: !resolved });
+          if (resolved && resolved.desk && isUsingDataMap(targetGroup)) {
+            requestAnimationFrame(() => mainMapViewer.focusOnDesks([resolved.desk], 0.45));
+          }
         }
       } else if (action === 'delete-group-map') {
         const g = actionEl.dataset.group;
-        if (!confirm(`${g} のカスタムマップ画像を解除しますか？`)) return;
+        if (!confirm(`${g} のカスタムマップ画像を解除してデータ表示に戻しますか？`)) return;
         delete state.maps[g];
         await dbDelete('maps', g);
-        renderMapTab();
+        renderMapTab({ resetCamera: true });
         renderDataTab();
-        showToast(`${g} のカスタム画像を解除しました`);
+        showToast(`${g} をデータ表示に戻しました`);
       }
     });
 
@@ -1602,7 +2837,7 @@
           const dataUrl = await compressImageFile(file, 2200, 0.86);
           state.maps[g] = dataUrl;
           await dbPut('maps', { group: g, dataUrl });
-          renderMapTab();
+          renderMapTab({ resetCamera: true });
           renderDataTab();
           showToast(`${g} のマップ画像を保存しました`);
         } catch (err) {
@@ -1611,7 +2846,6 @@
       }
     });
 
-    // モーダル背景クリックで閉じる
     document.querySelectorAll('.modal-backdrop').forEach((bd) => {
       bd.addEventListener('click', (e) => {
         if (e.target === bd) bd.classList.add('hidden');
@@ -1621,23 +2855,43 @@
     /* ----- サークル編集フォーム内イベント ----- */
     $('c-hall').addEventListener('change', () => {
       const inferred = HALL_TO_GROUP[$('c-hall').value];
-      if (inferred) {
+      if (inferred && $('c-pin-group').value !== inferred) {
         $('c-pin-group').value = inferred;
-        renderPickerMap();
+        renderPickerMap({ resetCamera: true });
       }
     });
 
-    $('c-pin-group').addEventListener('change', renderPickerMap);
+    $('c-prio').addEventListener('change', () => renderPickerMap());
 
-    $('btn-picker-zoom-in').addEventListener('click', () => {
-      state.pickerZoom = Math.min(3.5, +(state.pickerZoom + 0.5).toFixed(2));
+    $('c-pin-group').addEventListener('change', () => renderPickerMap({ resetCamera: true }));
+
+    // 配置スペース入力時にリアルタイムで席を自動ハイライト
+    let spaceInputTimer = null;
+    $('c-space').addEventListener('input', () => {
+      clearTimeout(spaceInputTimer);
+      spaceInputTimer = setTimeout(() => {
+        const space = $('c-space').value.trim();
+        const found = lookupC109Seat(space, $('c-pin-group').value);
+        if (found) {
+          editDraft.circleSeat = { group: found.group, block: found.block, num: found.num };
+          editDraft.circlePin = found.pin;
+          const changedGroup = $('c-pin-group').value !== found.group;
+          $('c-pin-group').value = found.group;
+          pickerActiveZoneId = '';
+          renderPickerMap({ resetCamera: changedGroup, focusSelected: true });
+        }
+      }, 280);
+    });
+
+    $('btn-picker-zoom-in').addEventListener('click', () => pickerMapViewer.zoomBy(1.5));
+    $('btn-picker-zoom-out').addEventListener('click', () => pickerMapViewer.zoomBy(1 / 1.5));
+    $('btn-picker-zoom-reset').addEventListener('click', () => {
+      pickerActiveZoneId = 'all';
+      pickerMapViewer.resetView();
       renderPickerMap();
     });
-    $('btn-picker-zoom-out').addEventListener('click', () => {
-      state.pickerZoom = Math.max(1, +(state.pickerZoom - 0.5).toFixed(2));
-      renderPickerMap();
-    });
 
+    // カスタム画像フォールバック時のタップ
     $('picker-map-wrap').addEventListener('click', (e) => {
       const img = $('picker-map-img');
       const rect = img.getBoundingClientRect();
@@ -1645,6 +2899,7 @@
       const x = Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 1000) / 10));
       const y = Math.max(0, Math.min(100, Math.round(((e.clientY - rect.top) / rect.height) * 1000) / 10));
       editDraft.circlePin = { group: $('c-pin-group').value, x, y };
+      editDraft.circleSeat = null;
       renderPickerMap();
     });
 
@@ -1654,19 +2909,21 @@
         showToast('先に配置スペース（例: ア-01a）を入力してください');
         return;
       }
-      const preferred = $('c-pin-group').value;
-      const pin = lookupC109Pin(space, preferred);
-      if (!pin) {
-        showToast('該当スペースが見つかりませんでした（マップを直接タップして設定できます）');
+      const found = lookupC109Seat(space, $('c-pin-group').value);
+      if (!found) {
+        showToast('該当スペースが見つかりませんでした（マップ上の席を直接タップして選択できます）');
         return;
       }
-      editDraft.circlePin = pin;
-      $('c-pin-group').value = pin.group;
-      renderPickerMap();
-      showToast(`C109配置図の ${pin.group}（${space}）へ自動配置しました`);
+      editDraft.circleSeat = { group: found.group, block: found.block, num: found.num };
+      editDraft.circlePin = found.pin;
+      $('c-pin-group').value = found.group;
+      $('c-hall').value = inferHallFromDesk(found.group, found.desk);
+      renderPickerMap({ resetCamera: false, focusSelected: true });
+      showToast(`${found.group} ${formatSpaceNum(found.block, found.num)} の席を選択しました`);
     });
 
     $('btn-clear-pin').addEventListener('click', () => {
+      editDraft.circleSeat = null;
       editDraft.circlePin = null;
       renderPickerMap();
     });
@@ -1691,14 +2948,9 @@
     $('c-menus-input').addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
       e.target.value = '';
-      if (!files.length) return;
       for (const f of files) {
-        try {
-          const compressed = await compressImageFile(f, 1400, 0.82);
-          editDraft.circleMenus.push(compressed);
-        } catch (err) {
-          console.error(err);
-        }
+        try { editDraft.circleMenus.push(await compressImageFile(f, 1400, 0.82)); }
+        catch (err) { console.error(err); }
       }
       renderMenusEditGrid('c-menus-preview', editDraft.circleMenus);
     });
@@ -1714,12 +2966,14 @@
       const hall = $('c-hall').value;
       const inferredGroup = HALL_TO_GROUP[hall] || '東1-3';
 
-      // ピン未設定かつC109標準マップにスペースが存在する場合は自動で補助配置（カスタム上書きなしのとき）
+      let seat = editDraft.circleSeat ? { ...editDraft.circleSeat } : null;
       let pin = editDraft.circlePin ? { ...editDraft.circlePin } : null;
-      if (!pin && !state.maps[inferredGroup]) {
-        const autoPin = lookupC109Pin(space, inferredGroup);
-        if (autoPin && autoPin.group === inferredGroup) {
-          pin = autoPin;
+
+      if (!seat && !state.maps[inferredGroup]) {
+        const auto = lookupC109Seat(space, inferredGroup);
+        if (auto) {
+          seat = { group: auto.group, block: auto.block, num: auto.num };
+          pin = auto.pin;
         }
       }
 
@@ -1736,6 +2990,7 @@
         memo: $('c-memo').value.trim(),
         cut: editDraft.circleCut,
         menus: [...editDraft.circleMenus],
+        seat,
         pin,
         items: readItemEditorRows($('c-items-container'))
       };
@@ -1761,17 +3016,16 @@
     });
 
     /* ----- 企業ブース編集フォーム内イベント ----- */
+    populateCorpDatalist();
+    $('cp-boothNo').addEventListener('input', (e) => {
+      updateCorpBoothHint(e.target.value, true);
+    });
     $('cp-menus-input').addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
       e.target.value = '';
-      if (!files.length) return;
       for (const f of files) {
-        try {
-          const compressed = await compressImageFile(f, 1400, 0.82);
-          editDraft.corpMenus.push(compressed);
-        } catch (err) {
-          console.error(err);
-        }
+        try { editDraft.corpMenus.push(await compressImageFile(f, 1400, 0.82)); }
+        catch (err) { console.error(err); }
       }
       renderMenusEditGrid('cp-menus-preview', editDraft.corpMenus);
     });
@@ -1825,9 +3079,7 @@
       lightboxState.index = (lightboxState.index + 1) % n;
       updateLightboxView();
     });
-    $('lightbox-img').addEventListener('click', (e) => {
-      e.target.classList.toggle('zoomed');
-    });
+    $('lightbox-img').addEventListener('click', (e) => e.target.classList.toggle('zoomed'));
     $('lightbox-stage').addEventListener('click', (e) => {
       if (e.target === $('lightbox-stage')) $('lightbox').classList.add('hidden');
     });
