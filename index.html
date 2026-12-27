@@ -160,49 +160,65 @@
             <button type="button" class="area-pill" data-group="東7">東7</button>
             <button type="button" class="area-pill" data-group="西1-2">西1-2</button>
             <button type="button" class="area-pill" data-group="南1-2">南1-2</button>
+            <button type="button" class="area-pill area-pill-corp" data-group="企業 西3-4">企業 西3-4</button>
+            <button type="button" class="area-pill area-pill-corp" data-group="企業 南3-4">企業 南3-4</button>
             <button type="button" class="area-pill" data-group="東4-6">東4-6</button>
             <button type="button" class="area-pill" data-group="東8">東8</button>
           </div>
           <div class="map-subbar">
-            <div class="map-filter-summary" id="map-filter-summary">絞り込み条件反映中</div>
+            <div class="map-zone-chips" id="map-zone-chips" aria-label="ホール区間ジャンプ"></div>
             <div class="map-action-group">
               <div class="zoom-controls" aria-label="拡大縮小">
                 <button type="button" id="btn-map-zoom-out" class="btn-icon" title="縮小">－</button>
                 <span id="map-zoom-label" class="zoom-label">100%</span>
                 <button type="button" id="btn-map-zoom-in" class="btn-icon" title="拡大">＋</button>
-                <button type="button" id="btn-map-zoom-reset" class="btn-icon" title="リセット">↺</button>
+                <button type="button" id="btn-map-zoom-reset" class="btn-icon" title="全体表示">↺</button>
               </div>
-              <label class="btn-secondary btn-xs file-btn" title="このエリアのマップ画像をアップロード">
-                画像差し替え
+              <label class="btn-secondary btn-xs file-btn" title="独自マップ画像に差し替える">
+                画像差替
                 <input type="file" id="input-map-upload" accept="image/*" hidden>
               </label>
-              <button type="button" id="btn-map-reset-default" class="btn-text btn-xs hidden" title="標準C109マップに戻す">標準に戻す</button>
+              <button type="button" id="btn-map-reset-default" class="btn-text btn-xs hidden" title="標準データマップに戻す">データ表示に戻す</button>
             </div>
           </div>
           <div class="map-legend">
-            <span class="legend-item"><i class="dot prio-S"></i>S</span>
-            <span class="legend-item"><i class="dot prio-A"></i>A</span>
-            <span class="legend-item"><i class="dot prio-B"></i>B</span>
-            <span class="legend-item"><i class="dot prio-C"></i>C</span>
-            <span class="legend-sep">|</span>
-            <span class="legend-hint" id="map-pin-count">0 ピン表示中（ピンをタップで詳細）</span>
+            <span class="map-filter-summary" id="map-filter-summary">絞り込み条件反映中</span>
+            <span class="legend-item"><i class="seat-swatch prio-S"></i>S</span>
+            <span class="legend-item"><i class="seat-swatch prio-A"></i>A</span>
+            <span class="legend-item"><i class="seat-swatch prio-B"></i>B</span>
+            <span class="legend-item"><i class="seat-swatch prio-C"></i>C</span>
+            <span class="legend-hint" id="map-pin-count">0 席色塗り中</span>
           </div>
         </div>
 
         <div class="map-viewport" id="map-viewport">
-          <div class="map-stage" id="map-stage">
+          <!-- データ駆動ベクターマップ表示領域 -->
+          <div id="map-svg-container" class="map-svg-container"></div>
+          <!-- カスタム画像差し替え時のフォールバック表示領域 -->
+          <div class="map-stage hidden" id="map-stage">
             <div class="map-canvas-wrap" id="map-canvas-wrap">
               <img id="map-image" alt="配置図マップ" draggable="false">
               <div id="map-pins-layer" class="map-pins-layer"></div>
             </div>
-            <div id="map-empty-state" class="map-empty-state hidden">
-              <p>このエリアにはまだマップ画像が登録されていません。</p>
-              <p class="muted-small">右上の「画像差し替え」から配置図画像を登録してください。</p>
+          </div>
+          <div id="map-empty-state" class="map-empty-state hidden">
+            <p>このエリアには配置図データがありません。</p>
+            <p class="muted-small">右上の「画像差替」から配置図画像を登録できます。</p>
+          </div>
+          <!-- 空席タップ時のクイック案内バー -->
+          <div id="map-desk-bar" class="map-desk-bar hidden">
+            <span id="map-desk-bar-label" class="map-desk-bar-label"></span>
+            <div class="map-desk-bar-actions">
+              <button type="button" id="btn-desk-add-circle" class="btn-primary btn-xs">＋ この席に追加</button>
+              <button type="button" id="btn-desk-bar-close" class="btn-icon btn-xs" aria-label="閉じる">✕</button>
             </div>
           </div>
         </div>
 
-        <!-- マップ下部クイックリスト（未配置サークル案内など） -->
+        <!-- 色塗り席クイックジャンプバー（タップで該当席へズーム移動） -->
+        <div id="map-seat-strip" class="map-seat-strip hidden"></div>
+
+        <!-- 未配置サークル案内 -->
         <div id="map-unpinned-notice" class="info-banner hidden"></div>
       </section>
 
@@ -421,10 +437,10 @@
           </div>
         </div>
 
-        <!-- マップピン位置登録エリア -->
+        <!-- 席位置（マップ色塗り）設定エリア -->
         <div class="form-section">
           <div class="form-section-head">
-            <h3>マップピン位置</h3>
+            <h3>マップ席位置（該当の席を色塗り）</h3>
             <div class="pin-tools">
               <select id="c-pin-group" aria-label="マップエリア">
                 <option value="東1-3">東1-3</option>
@@ -434,24 +450,28 @@
                 <option value="東4-6">東4-6</option>
                 <option value="東8">東8</option>
               </select>
-              <button type="button" id="btn-auto-pin" class="btn-secondary btn-xs" title="C109配置図からスペース番号の位置を自動計算">スペースから自動配置</button>
-              <button type="button" id="btn-clear-pin" class="btn-text btn-xs">ピン解除</button>
+              <button type="button" id="btn-auto-pin" class="btn-secondary btn-xs" title="入力したスペース番号の席を選択して拡大表示">スペースから席を選択</button>
+              <button type="button" id="btn-clear-pin" class="btn-text btn-xs">解除</button>
             </div>
           </div>
-          <p class="help-text" id="c-pin-status">マップ上をタップしてピン位置を指定してください。</p>
+          <p class="help-text" id="c-pin-status">配置スペースを入力するか、下のマップで席を直接タップして選んでください。</p>
           <div class="picker-map-toolbar">
-            <button type="button" id="btn-picker-zoom-out" class="btn-icon btn-xs">－</button>
-            <span id="picker-zoom-label" class="zoom-label">100%</span>
-            <button type="button" id="btn-picker-zoom-in" class="btn-icon btn-xs">＋</button>
-            <span class="muted-small">拡大してタップすると正確に置けます</span>
+            <div class="map-zone-chips" id="picker-zone-chips"></div>
+            <div class="zoom-controls" style="margin-left:auto;">
+              <button type="button" id="btn-picker-zoom-out" class="btn-icon btn-xs">－</button>
+              <span id="picker-zoom-label" class="zoom-label">100%</span>
+              <button type="button" id="btn-picker-zoom-in" class="btn-icon btn-xs">＋</button>
+              <button type="button" id="btn-picker-zoom-reset" class="btn-icon btn-xs">↺</button>
+            </div>
           </div>
           <div id="picker-map-viewport" class="picker-map-viewport">
-            <div id="picker-map-wrap" class="picker-map-wrap">
-              <img id="picker-map-img" alt="ピン設定マップ" draggable="false">
+            <div id="picker-svg-container" class="map-svg-container"></div>
+            <div id="picker-map-wrap" class="picker-map-wrap hidden">
+              <img id="picker-map-img" alt="席設定マップ" draggable="false">
               <div id="picker-pin-marker" class="picker-pin-marker hidden"></div>
             </div>
             <div id="picker-map-empty" class="map-empty-state hidden">
-              このエリアのマップ画像が未登録です（マップタブから登録できます）。
+              このエリアの配置図データがありません（マップタブからカスタム画像を登録できます）。
             </div>
           </div>
         </div>
@@ -488,14 +508,16 @@
 
         <div class="form-row-2">
           <label class="field">
-            <span>ブース番号</span>
-            <input type="text" id="cp-boothNo" placeholder="例: 1234 / 南311" required autocomplete="off">
+            <span>ブース番号 <small>C109: 1111〜1943 / 2121〜2916 / 111〜913</small></span>
+            <input type="text" id="cp-boothNo" list="c109-corp-list" placeholder="例: 1111 / 2511" required autocomplete="off">
+            <datalist id="c109-corp-list"></datalist>
           </label>
           <label class="field">
             <span>ブース名</span>
-            <input type="text" id="cp-booth" placeholder="企業・出展名" required autocomplete="off">
+            <input type="text" id="cp-booth" placeholder="企業・出展名（番号入力で自動補完）" required autocomplete="off">
           </label>
         </div>
+        <p class="help-text" id="cp-map-hint" style="margin-top:-4px;"></p>
 
         <label class="field">
           <span>URL（公式サイト・X等）</span>
@@ -569,7 +591,7 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./maps/c109-spaces.js"></script>
+  <script src="./maps/c109-mapdata.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
