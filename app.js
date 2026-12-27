@@ -82,6 +82,13 @@
     corpFilters: {
       status: 'all',
       sort: 'boothNo'
+    },
+    checklistFilters: {
+      source: 'all',
+      day: 'all',
+      hall: 'all',
+      prio: 'all',
+      onlyUnpurchased: false
     }
   };
 
@@ -146,7 +153,7 @@
 
   function normalizeHalfWidth(str) {
     return String(str || '')
-      .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .normalize('NFKC')
       .replace(/[ー－−―‐]/g, '-')
       .trim();
   }
@@ -188,8 +195,9 @@
 
   function lookupC109Seat(spaceStr, preferredGroup) {
     if (!window.C109_MAP_DATA || !spaceStr) return null;
-    const norm = normalizeHalfWidth(spaceStr);
-    const match = norm.match(/([ァ-ヶーぁ-んA-Za-z])\s*-?\s*0*(\d{1,2})/);
+    const norm = normalizeHalfWidth(spaceStr).replace(/\s+/g, '');
+    // ハイフンあり/なし両対応: "ア01a", "ア1a", "ア-01a", "ｱ01a", "W40a", "あ12b", "t5a"
+    const match = norm.match(/([ァ-ヶぁ-んA-Za-z])-?0*(\d{1,2})/);
     if (!match) return null;
     const rawBlock = match[1];
     const num = parseInt(match[2], 10);
@@ -199,6 +207,7 @@
       : Object.keys(seatIndex);
 
     for (const g of groups) {
+      if (isCorporateMapGroup(g)) continue;
       const idx = seatIndex[g];
       if (!idx) continue;
       const candidates = [rawBlock];
@@ -212,6 +221,7 @@
             block: blk,
             num,
             desk,
+            hall: inferHallFromDesk(g, desk),
             pin: deskToPercent(g, desk)
           };
         }
@@ -895,8 +905,8 @@
   }
 
   function parseSpaceSortKey(space) {
-    const norm = normalizeHalfWidth(space);
-    const m = norm.match(/^([^\d-]+)?-?(\d+)(.*)$/);
+    const norm = normalizeHalfWidth(space).replace(/\s+/g, '');
+    const m = norm.match(/^([^\d-]+)?-?0*(\d+)(.*)$/);
     if (!m) return { block: norm, num: 9999, suffix: '' };
     return {
       block: (m[1] || '').trim(),
@@ -1338,6 +1348,192 @@
     }).join('');
   }
 
+  /* ==================== レンダリング：チェックリスト専用タブ ==================== */
+  function matchChecklistPrio(itemPrio, filterPrio) {
+    const p = itemPrio || 'B';
+    if (filterPrio === 'all') return true;
+    if (filterPrio === 'SA') return p === 'S' || p === 'A';
+    if (filterPrio === 'SAB') return p === 'S' || p === 'A' || p === 'B';
+    return p === filterPrio;
+  }
+
+  function renderChecklistTab() {
+    const f = state.checklistFilters;
+    document.querySelectorAll('#cl-source-seg .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.source === f.source);
+    });
+    const disableCircleFilters = f.source === 'corporate';
+    $('cl-filter-day').disabled = disableCircleFilters;
+    $('cl-filter-hall').disabled = disableCircleFilters;
+
+    const groupsHtml = [];
+    const matchedItemsForStats = [];
+
+    // 1. サークル商品
+    if (f.source === 'all' || f.source === 'circle') {
+      const circlesSorted = [...state.circles]
+        .filter((c) => {
+          if (f.day !== 'all' && c.day !== f.day) return false;
+          if (f.hall !== 'all') {
+            if (GROUP_HALLS[f.hall]) {
+              if (!GROUP_HALLS[f.hall].includes(c.hall)) return false;
+            } else if (c.hall !== f.hall) {
+              return false;
+            }
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const da = DAY_ORDER.indexOf(a.day);
+          const db = DAY_ORDER.indexOf(b.day);
+          if (da !== db) return (da === -1 ? 99 : da) - (db === -1 ? 99 : db);
+          return compareSpace(a, b);
+        });
+
+      for (const c of circlesSorted) {
+        const itemsWithIdx = (c.items || [])
+          .map((it, idx) => ({ it, idx }))
+          .filter(({ it }) => matchChecklistPrio(it.prio, f.prio));
+
+        for (const { it } of itemsWithIdx) matchedItemsForStats.push(it);
+
+        const visibleItems = f.onlyUnpurchased
+          ? itemsWithIdx.filter(({ it }) => it.status === 'unpurchased')
+          : itemsWithIdx;
+
+        if (!visibleItems.length) continue;
+
+        const resolved = resolveCircleSeat(c);
+        const rowsHtml = visibleItems.map(({ it, idx }) => {
+          const st = STATUS_LABELS[it.status] ? it.status : 'unpurchased';
+          const isChecked = st === 'purchased';
+          return `
+            <div class="cl-item-row status-${esc(st)}">
+              <button type="button"
+                class="quick-check ${isChecked ? 'checked' : ''}"
+                data-action="toggle-bought"
+                data-entry-type="circle"
+                data-entry-id="${esc(c.id)}"
+                data-item-idx="${idx}"
+                aria-label="${isChecked ? '未購入に戻す' : '購入済みにする'}">✓</button>
+              <div class="wish-main">
+                <span class="wish-prio prio-${esc(it.prio || 'B')}">${esc(it.prio || 'B')}</span>
+                <span class="wish-name">${esc(it.name || '（無題）')}</span>
+                <span class="wish-price">${yen(it.price)}</span>
+              </div>
+              <select class="status-select status-${esc(st)}"
+                data-action="change-status"
+                data-entry-type="circle"
+                data-entry-id="${esc(c.id)}"
+                data-item-idx="${idx}"
+                aria-label="購入ステータス">
+                <option value="unpurchased" ${st === 'unpurchased' ? 'selected' : ''}>未購入</option>
+                <option value="purchased" ${st === 'purchased' ? 'selected' : ''}>購入済み</option>
+                <option value="soldout" ${st === 'soldout' ? 'selected' : ''}>売り切れ</option>
+                <option value="absent" ${st === 'absent' ? 'selected' : ''}>不参加</option>
+              </select>
+            </div>
+          `;
+        }).join('');
+
+        groupsHtml.push(`
+          <div class="cl-group-card">
+            <div class="cl-group-head">
+              <span class="prio-badge prio-${esc(c.prio || 'B')}" style="min-width:19px;height:19px;font-size:11px;">${esc(c.prio || 'B')}</span>
+              <span class="cl-group-space">${esc(c.day)} ${esc(c.hall)} ${esc(c.space)}</span>
+              <span class="cl-group-name">${esc(c.name)}</span>
+              ${resolved ? `<button type="button" class="cl-group-map-btn" data-action="jump-map" data-circle-id="${esc(c.id)}">マップ</button>` : ''}
+            </div>
+            <div class="cl-items-list">${rowsHtml}</div>
+          </div>
+        `);
+      }
+    }
+
+    // 2. 企業ブース商品
+    if (f.source === 'all' || f.source === 'corporate') {
+      const corpSorted = [...state.corporate].sort((a, b) =>
+        String(a.boothNo || '').localeCompare(String(b.boothNo || ''), 'ja', { numeric: true })
+      );
+
+      for (const cp of corpSorted) {
+        const itemsWithIdx = (cp.items || [])
+          .map((it, idx) => ({ it, idx }))
+          .filter(({ it }) => matchChecklistPrio(it.prio, f.prio));
+
+        for (const { it } of itemsWithIdx) matchedItemsForStats.push(it);
+
+        const visibleItems = f.onlyUnpurchased
+          ? itemsWithIdx.filter(({ it }) => it.status === 'unpurchased')
+          : itemsWithIdx;
+
+        if (!visibleItems.length) continue;
+
+        const resolved = resolveCorpBooth(cp);
+        const rowsHtml = visibleItems.map(({ it, idx }) => {
+          const st = STATUS_LABELS[it.status] ? it.status : 'unpurchased';
+          const isChecked = st === 'purchased';
+          return `
+            <div class="cl-item-row status-${esc(st)}">
+              <button type="button"
+                class="quick-check ${isChecked ? 'checked' : ''}"
+                data-action="toggle-bought"
+                data-entry-type="corporate"
+                data-entry-id="${esc(cp.id)}"
+                data-item-idx="${idx}"
+                aria-label="${isChecked ? '未購入に戻す' : '購入済みにする'}">✓</button>
+              <div class="wish-main">
+                <span class="wish-prio prio-${esc(it.prio || 'B')}">${esc(it.prio || 'B')}</span>
+                <span class="wish-name">${esc(it.name || '（無題）')}</span>
+                <span class="wish-price">${yen(it.price)}</span>
+              </div>
+              <select class="status-select status-${esc(st)}"
+                data-action="change-status"
+                data-entry-type="corporate"
+                data-entry-id="${esc(cp.id)}"
+                data-item-idx="${idx}"
+                aria-label="購入ステータス">
+                <option value="unpurchased" ${st === 'unpurchased' ? 'selected' : ''}>未購入</option>
+                <option value="purchased" ${st === 'purchased' ? 'selected' : ''}>購入済み</option>
+                <option value="soldout" ${st === 'soldout' ? 'selected' : ''}>売り切れ</option>
+                <option value="absent" ${st === 'absent' ? 'selected' : ''}>不参加</option>
+              </select>
+            </div>
+          `;
+        }).join('');
+
+        groupsHtml.push(`
+          <div class="cl-group-card">
+            <div class="cl-group-head is-corp">
+              <span class="cl-group-space">企業 No.${esc(cp.boothNo)}</span>
+              <span class="cl-group-name">${esc(cp.booth)}</span>
+              ${resolved ? `<button type="button" class="cl-group-map-btn" data-action="jump-corp-map" data-corp-id="${esc(cp.id)}">マップ</button>` : ''}
+            </div>
+            <div class="cl-items-list">${rowsHtml}</div>
+          </div>
+        `);
+      }
+    }
+
+    const st = calcStatsForItems(matchedItemsForStats);
+    const doneValid = st.countValid - st.countUnpurchased;
+    const pct = st.countValid > 0 ? Math.round((doneValid / st.countValid) * 100) : 0;
+    $('cl-summary-count').textContent = `未購入 ${st.countUnpurchased} / 有効 ${st.countValid}点（購入済 ${pct}%）`;
+    $('cl-summary-remaining').textContent = `残り ${yen(st.remaining)}`;
+    $('cl-progress-fill').style.width = `${pct}%`;
+
+    const body = $('checklist-body');
+    if (!groupsHtml.length) {
+      body.innerHTML = `
+        <div class="empty-card">
+          <p>${matchedItemsForStats.length ? '未購入の商品はすべて完了しました！' : '表示できる商品がありません。サークルまたは企業ブースから欲しいものを追加してください。'}</p>
+        </div>
+      `;
+    } else {
+      body.innerHTML = groupsHtml.join('');
+    }
+  }
+
   /* ==================== レンダリング：マップタブ（データ直接描画＆席色塗り） ==================== */
   function renderZoneChips(containerId, group, activeZoneId, showFocusMine, onSelectZone, onFocusMine) {
     const box = $(containerId);
@@ -1669,6 +1865,7 @@
     renderHeaderSummary();
     renderCirclesTab();
     renderCorporateTab();
+    renderChecklistTab();
     renderMapTab();
     renderBudgetTab();
     renderDataTab();
@@ -2093,11 +2290,11 @@
     renderHeaderSummary();
     if (entryType === 'corporate') {
       renderCorporateTab();
-      renderMapTab();
     } else {
       renderCirclesTab();
-      renderMapTab();
     }
+    renderChecklistTab();
+    renderMapTab();
     renderBudgetTab();
 
     const pinModal = $('modal-pin-detail');
@@ -2615,10 +2812,35 @@
         state.activeTab = tab;
         document.querySelectorAll('.bottom-nav .nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
         document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
+        if (tab === 'checklist') renderChecklistTab();
         if (tab === 'map') renderMapTab();
         if (tab === 'budget') renderBudgetTab();
         if (tab === 'data') renderDataTab();
       });
+    });
+
+    // チェックリストタブ操作
+    $('cl-source-seg').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      state.checklistFilters.source = btn.dataset.source;
+      renderChecklistTab();
+    });
+    $('cl-only-unpurchased').addEventListener('change', (e) => {
+      state.checklistFilters.onlyUnpurchased = e.target.checked;
+      renderChecklistTab();
+    });
+    $('cl-filter-day').addEventListener('change', (e) => {
+      state.checklistFilters.day = e.target.value;
+      renderChecklistTab();
+    });
+    $('cl-filter-hall').addEventListener('change', (e) => {
+      state.checklistFilters.hall = e.target.value;
+      renderChecklistTab();
+    });
+    $('cl-filter-prio').addEventListener('change', (e) => {
+      state.checklistFilters.prio = e.target.value;
+      renderChecklistTab();
     });
 
     // PDF出力
@@ -2865,7 +3087,7 @@
 
     $('c-pin-group').addEventListener('change', () => renderPickerMap({ resetCamera: true }));
 
-    // 配置スペース入力時にリアルタイムで席を自動ハイライト
+    // 配置スペース入力時にリアルタイムで席＆ホールを自動ハイライト（ハイフンなし入力OK）
     let spaceInputTimer = null;
     $('c-space').addEventListener('input', () => {
       clearTimeout(spaceInputTimer);
@@ -2877,10 +3099,11 @@
           editDraft.circlePin = found.pin;
           const changedGroup = $('c-pin-group').value !== found.group;
           $('c-pin-group').value = found.group;
+          if (found.hall) $('c-hall').value = found.hall;
           pickerActiveZoneId = '';
           renderPickerMap({ resetCamera: changedGroup, focusSelected: true });
         }
-      }, 280);
+      }, 220);
     });
 
     $('btn-picker-zoom-in').addEventListener('click', () => pickerMapViewer.zoomBy(1.5));
@@ -2963,17 +3186,19 @@
       e.preventDefault();
       const id = $('c-id').value || newId('c');
       const space = $('c-space').value.trim();
-      const hall = $('c-hall').value;
+      let hall = $('c-hall').value;
       const inferredGroup = HALL_TO_GROUP[hall] || '東1-3';
 
       let seat = editDraft.circleSeat ? { ...editDraft.circleSeat } : null;
       let pin = editDraft.circlePin ? { ...editDraft.circlePin } : null;
 
-      if (!seat && !state.maps[inferredGroup]) {
-        const auto = lookupC109Seat(space, inferredGroup);
-        if (auto) {
-          seat = { group: auto.group, block: auto.block, num: auto.num };
-          pin = auto.pin;
+      // ハイフンなし入力（例: ア01a, W40a, あ12b）でも即座に席・ホールを自動解決
+      const auto = !state.maps[inferredGroup] ? lookupC109Seat(space, inferredGroup) : null;
+      if (auto && (!seat || (seat.block !== auto.block || seat.num !== auto.num))) {
+        seat = { group: auto.group, block: auto.block, num: auto.num };
+        pin = auto.pin;
+        if (auto.hall) {
+          hall = auto.hall;
         }
       }
 
