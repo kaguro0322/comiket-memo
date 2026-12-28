@@ -2329,16 +2329,16 @@
   }
 
   /* ==================== PDF出力・印刷（データ駆動ベクター色塗りマップ） ==================== */
-  function buildPrintVectorSvg(group, seatMap) {
+  function buildPrintVectorSvg(group, seatMap, customVb = null) {
     const data = window.C109_MAP_DATA && window.C109_MAP_DATA[group];
     if (!data) return '';
-    const [vx, vy, vw, vh] = data.vb;
-    const hallTitleFs = Math.round(Math.min(vw, vh) * 0.028);
-    const badgeFs = Math.round(Math.min(vw, vh) * 0.0175);
+    const [vx, vy, vw, vh] = customVb || data.vb;
+    const hallTitleFs = Math.round(Math.min(data.vb[2], data.vb[3]) * 0.028);
+    const badgeFs = Math.round(Math.min(vw, vh) * 0.019);
 
     const parts = [];
     parts.push(`<svg class="cm-svg" xmlns="${SVG_NS}" viewBox="${vx} ${vy} ${vw} ${vh}">`);
-    parts.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="#ffffff"/>`);
+    parts.push(`<rect x="${data.vb[0]}" y="${data.vb[1]}" width="${data.vb[2]}" height="${data.vb[3]}" fill="#ffffff"/>`);
     if (data.gy && data.gy.length) {
       parts.push('<g fill="#e2e8f0" stroke="#cbd5e1" stroke-width="2">' + data.gy.map((d) => `<path d="${d}"/>`).join('') + '</g>');
     }
@@ -2926,303 +2926,136 @@
     return { isCorp: false, day: dayLabel, mapGroup, title: `共有リスト：${dayLabel} ${mapGroup}`, entries };
   }
 
-  function generateStandaloneShareHtml(sel) {
-    const shareKey = `c109_share_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  function buildSharePdfHtml(sel) {
     const { seatMap } = sel.isCorp
       ? buildCorpHighlightMap(sel.entries, sel.mapGroup)
       : buildSeatHighlightMap(sel.entries, sel.mapGroup);
-    const svgMarkup = buildPrintVectorSvg(sel.mapGroup, seatMap);
+
+    // 個別ホール（例: 東1のみ）が選ばれている場合は該当ゾーンへ拡大したviewBoxで描画
+    let customVb = null;
     const mapData = window.C109_MAP_DATA && window.C109_MAP_DATA[sel.mapGroup];
-    const baseVb = mapData ? mapData.vb : [0, 0, 1000, 1000];
-    const zones = mapData && mapData.zones ? mapData.zones : [{ id: 'all', label: '全体', vb: null }];
-
-    const seatCardsAnchor = {};
-    for (const info of seatMap.values()) {
-      const firstNum = info.entries[0] ? info.entries[0].num : 1;
-      seatCardsAnchor[info.key] = `card-${firstNum}`;
+    if (mapData && mapData.zones && sel.selGroup !== sel.mapGroup) {
+      const z = mapData.zones.find((x) => x.id === sel.selGroup);
+      if (z && z.vb) customVb = z.vb;
     }
 
-    // Add interactive data-card attributes onto highlighted seats in SVG
-    let interactiveSvg = svgMarkup;
-    if (mapData) {
-      const overlayHitRects = [];
-      const pad = Math.round(Math.min(baseVb[2], baseVb[3]) * 0.014);
-      for (const info of seatMap.values()) {
-        const [x, y, w, h] = info.desk;
-        const firstNum = info.entries[0] ? info.entries[0].num : 1;
-        overlayHitRects.push(
-          `<rect class="hit" data-card="card-${firstNum}" x="${(x - pad).toFixed(1)}" y="${(y - pad).toFixed(1)}" width="${(w + pad * 2).toFixed(1)}" height="${(h + pad * 2).toFixed(1)}" fill="transparent" style="cursor:pointer"/>`
-        );
-      }
-      interactiveSvg = svgMarkup.replace('</svg>', `<g>${overlayHitRects.join('')}</g></svg>`);
-    }
+    const svgMarkup = buildPrintVectorSvg(sel.mapGroup, seatMap, customVb);
+    const nowStr = new Date().toLocaleString('ja-JP');
+    const titleStr = `C109 買い物共有リスト：${sel.isCorp ? sel.mapGroup : `${sel.dayLabel} ${sel.selGroup}`}`;
 
     const cardsHtml = sel.entries.map((entry, idx) => {
       const num = idx + 1;
       const prio = sel.isCorp ? getCorpTopPrio(entry.items) : (entry.prio || 'B');
-      const title = sel.isCorp ? entry.booth : entry.name;
-      const locText = sel.isCorp ? `No.${entry.boothNo}` : `${entry.day} ${entry.hall} ${entry.space}`;
+      const name = sel.isCorp ? entry.booth : entry.name;
+      const loc = sel.isCorp ? `No.${entry.boothNo}` : `${entry.day} ${entry.hall} ${entry.space}`;
       const xHref = sel.isCorp ? safeUrl(entry.url) : safeUrl(entry.xurl);
       const melonHref = sel.isCorp ? '' : safeUrl(entry.melonurl);
 
-      const imgs = [];
-      if (!sel.isCorp && entry.cut) imgs.push({ src: entry.cut, label: 'サークルカット' });
-      (entry.menus || []).forEach((src, i) => imgs.push({ src, label: `お品書き ${i + 1}` }));
-
-      const imgsHtml = imgs.length ? `
-        <div class="img-strip">
-          ${imgs.map((im) => `<button type="button" class="img-btn" data-zoom-src="${esc(im.src)}" data-zoom-label="${esc(title + ' - ' + im.label)}"><img src="${esc(im.src)}" alt="${esc(im.label)}"><span>${esc(im.label)}</span></button>`).join('')}
-        </div>
-      ` : '';
-
-      const itemsHtml = (entry.items || []).map((it, j) => {
-        const st = STATUS_CODES.includes(it.status) ? it.status : 'unpurchased';
-        const itemKey = `${idx}_${j}`;
+      let subRem = 0;
+      const itemRows = (entry.items || []).map((it) => {
+        const price = Math.max(0, Number(it.price) || 0);
+        const st = it.status || 'unpurchased';
+        if (st === 'unpurchased') subRem += price;
+        const doneCls = st !== 'unpurchased' ? 'print-item-done' : '';
+        const chkMark = st === 'purchased' ? '✓' : '';
+        const stTag = st !== 'unpurchased' ? `（${STATUS_LABELS[st] || st}）` : '';
         return `
-          <div class="item st-${esc(st)}" data-ikey="${itemKey}" data-price="${Math.max(0, Number(it.price) || 0)}">
-            <button type="button" class="chk ${st === 'purchased' ? 'on' : ''}" data-toggle="${itemKey}">✓</button>
-            <span class="pr p-${esc(it.prio || 'B')}">${esc(it.prio || 'B')}</span>
-            <span class="iname">${esc(it.name || '（無題）')}</span>
-            <span class="iprice">${yen(it.price)}</span>
-            <select class="stsel st-${esc(st)}" data-sel="${itemKey}">
-              <option value="unpurchased" ${st === 'unpurchased' ? 'selected' : ''}>未購入</option>
-              <option value="purchased" ${st === 'purchased' ? 'selected' : ''}>購入済み</option>
-              <option value="soldout" ${st === 'soldout' ? 'selected' : ''}>売り切れ</option>
-              <option value="absent" ${st === 'absent' ? 'selected' : ''}>不参加</option>
-            </select>
-          </div>
+          <tr class="${doneCls}">
+            <td style="width:18px;text-align:center;"><span class="print-chk-box">${chkMark}</span></td>
+            <td style="width:24px;"><strong>[${esc(it.prio || 'B')}]</strong></td>
+            <td>${esc(it.name || '（無題）')} ${esc(stTag)}</td>
+            <td style="text-align:right;white-space:nowrap;font-weight:800;">${yen(price)}</td>
+          </tr>
         `;
       }).join('');
 
+      const menus = Array.isArray(entry.menus) ? entry.menus : [];
+      const menusHtml = menus.length ? `
+        <div class="print-share-menus ${menus.length === 1 ? 'single-menu' : ''}">
+          ${menus.map((src, i) => `<img class="print-share-menu-img" src="${esc(src)}" alt="お品書き ${i + 1}">`).join('')}
+        </div>
+      ` : '';
+
       return `
-        <article class="card p-border-${esc(prio)}" id="card-${num}">
-          <div class="card-head">
-            <span class="num p-${esc(prio)}">#${num}</span>
-            <span class="loc">${esc(locText)}</span>
-            <span class="pr p-${esc(prio)}">${esc(prio)}</span>
-            <strong class="cname">${esc(title)}</strong>
+        <article class="print-share-card prio-${esc(prio)}">
+          <div class="print-share-head">
+            <span class="print-num-badge prio-${esc(prio)}">${num}</span>
+            <span class="print-share-space">${esc(loc)}</span>
+            <span class="print-share-title">${esc(name)}</span>
+            ${(!sel.isCorp && entry.author) ? `<span class="print-share-author">／ ${esc(entry.author)}</span>` : ''}
+            <span style="margin-left:auto;font-weight:800;font-size:11px;">小計(未購入): ${yen(subRem)}</span>
           </div>
-          ${(!sel.isCorp && entry.author) ? `<div class="author">${esc(entry.author)}</div>` : ''}
           ${(xHref || melonHref) ? `
-            <div class="links">
-              ${xHref ? `<a class="lnk lnk-x" href="${esc(xHref)}" target="_blank" rel="noopener noreferrer">${sel.isCorp ? '🔗 公式 / X ↗' : '𝕏 (Twitter) ↗'}</a>` : ''}
-              ${melonHref ? `<a class="lnk lnk-m" href="${esc(melonHref)}" target="_blank" rel="noopener noreferrer">🍈 メロンブックス ↗</a>` : ''}
+            <div class="print-share-links">
+              ${xHref ? `<a class="print-share-link" href="${esc(xHref)}">X(Twitter): ${esc(xHref)}</a>` : ''}
+              ${melonHref ? `<a class="print-share-link" href="${esc(melonHref)}">メロンブックス: ${esc(melonHref)}</a>` : ''}
             </div>
           ` : ''}
-          ${entry.memo ? `<div class="memo">${esc(entry.memo)}</div>` : ''}
-          ${imgsHtml}
-          <div class="items">${itemsHtml || '<div class="muted">商品未登録</div>'}</div>
+          ${entry.memo ? `<div class="print-share-memo">メモ：${esc(entry.memo)}</div>` : ''}
+          <div class="print-share-top-grid">
+            ${(!sel.isCorp && entry.cut) ? `<img class="print-share-cut" src="${esc(entry.cut)}" alt="サークルカット">` : ''}
+            <table class="print-share-items">
+              <tbody>${itemRows || '<tr><td style="color:#64748b;">欲しいもの未登録</td></tr>'}</tbody>
+            </table>
+          </div>
+          ${menusHtml}
         </article>
       `;
     }).join('');
 
-    const titleStr = `C109 共有リスト：${sel.isCorp ? sel.mapGroup : `${sel.dayLabel} ${sel.selGroup}`}`;
-    const zonesJson = JSON.stringify(zones).replace(/</g, '\\u003c');
-    const baseVbJson = JSON.stringify(baseVb);
-    const focusDesks = Array.from(seatMap.values()).map((v) => v.desk);
-    const focusDesksJson = JSON.stringify(focusDesks);
-
-    return `<!DOCTYPE html>
-<html lang="ja">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>${esc(titleStr)}</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic UI",sans-serif;background:#f1f5f9;color:#0f172a;font-size:14.5px;line-height:1.45}
-header{position:sticky;top:0;z-index:20;background:linear-gradient(135deg,#0f172a,#1d4ed8);color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;box-shadow:0 2px 8px rgba(0,0,0,.2)}
-header h1{margin:0;font-size:15px;font-weight:800}
-.rem{background:rgba(15,23,42,.35);padding:3px 10px;border-radius:999px;font-weight:800;font-size:13px;white-space:nowrap}
-main{max-width:860px;margin:0 auto;padding:10px}
-.map-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:9px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
-.map-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:7px}
-.zones{display:flex;flex-wrap:wrap;gap:5px}
-.zbtn{border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;border-radius:6px;padding:4px 9px;font-size:12px;font-weight:700;cursor:pointer}
-.zbtn.active{background:#0f172a;color:#fff;border-color:#0f172a}
-.zbtn.focus{background:#eff6ff;color:#1d4ed8;border-color:#93c5fd}
-.map-box{height:340px;border:1px solid #cbd5e1;border-radius:9px;overflow:hidden;background:#f8fafc;touch-action:none;cursor:grab}
-.map-box svg{width:100%;height:100%;display:block}
-.hint{font-size:11.5px;color:#64748b;margin-top:6px}
-.card{background:#fff;border:1px solid #e2e8f0;border-left:5px solid #475569;border-radius:11px;padding:11px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.06);scroll-margin-top:62px}
-.p-border-S{border-left-color:#dc2626}.p-border-A{border-left-color:#f97316}.p-border-B{border-left-color:#10b981}.p-border-C{border-left-color:#64748b}
-.card-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.num{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 6px;border-radius:999px;color:#fff;font-weight:900;font-size:12px}
-.pr{display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;border-radius:5px;color:#fff;font-weight:900;font-size:11px}
-.p-S{background:#dc2626}.p-A{background:#f97316}.p-B{background:#10b981}.p-C{background:#64748b}
-.loc{background:#dbeafe;color:#1e3a8a;padding:2px 7px;border-radius:6px;font-weight:800;font-size:12px}
-.cname{font-size:16px}
-.author{font-size:12px;color:#475569;margin-top:2px}
-.links{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
-.lnk{display:inline-flex;align-items:center;padding:4px 9px;border-radius:6px;font-size:12px;font-weight:700;text-decoration:none}
-.lnk-x{background:#0f172a;color:#fff}.lnk-m{background:#ecfdf5;color:#047857;border:1px solid #6ee7b7}
-.memo{margin-top:7px;padding:6px 8px;border-radius:7px;background:#fffbeb;border:1px solid #fde68a;color:#78350f;font-size:12.5px;white-space:pre-wrap}
-.img-strip{display:flex;gap:8px;overflow-x:auto;margin-top:9px;padding-bottom:3px}
-.img-btn{flex-shrink:0;border:1px solid #cbd5e1;border-radius:8px;padding:0;background:#f8fafc;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;width:110px}
-.img-btn img{width:110px;height:110px;object-fit:cover;display:block}
-.img-btn span{font-size:10.5px;font-weight:700;padding:3px;color:#334155;text-align:center}
-.items{margin-top:9px;padding-top:8px;border-top:1px solid #e2e8f0;display:flex;flex-direction:column;gap:6px}
-.item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0}
-.item.st-purchased{background:#f0fdf4;border-color:#bbf7d0}.item.st-soldout{background:#fff1f2;border-color:#fecdd3}.item.st-absent{background:#f1f5f9;opacity:.75}
-.item.st-purchased .iname,.item.st-soldout .iname,.item.st-absent .iname{text-decoration:line-through;color:#64748b}
-.chk{width:28px;height:28px;border-radius:7px;border:2px solid #cbd5e1;background:#fff;color:transparent;font-weight:900;cursor:pointer;flex-shrink:0}
-.chk.on{background:#059669;border-color:#059669;color:#fff}
-.iname{flex:1;font-weight:600;word-break:break-word}
-.iprice{font-weight:800;white-space:nowrap}
-.stsel{border-radius:7px;padding:4px 6px;font-size:12px;font-weight:800;border:1px solid #cbd5e1;background:#eff6ff;color:#1d4ed8}
-.stsel.st-purchased{background:#dcfce7;color:#059669;border-color:#86efac}
-.stsel.st-soldout{background:#ffe4e6;color:#e11d48;border-color:#fda4af}
-.stsel.st-absent{background:#e2e8f0;color:#64748b}
-.lb{position:fixed;inset:0;z-index:99;background:rgba(2,6,23,.94);display:none;flex-direction:column}
-.lb.open{display:flex}
-.lb-top{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;color:#fff}
-.lb-top button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.35);border-radius:8px;padding:6px 12px;font-weight:800;cursor:pointer}
-.lb-body{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center;padding:10px}
-.lb-body img{max-width:100%;max-height:100%;object-fit:contain}
-.lb-body img.zoomed{max-width:none;max-height:none;width:180%}
-.muted{color:#64748b;font-size:12px}
-</style>
-</head>
-<body>
-<header>
-  <h1>${esc(titleStr)}</h1>
-  <div class="rem" id="rem">残り ¥0</div>
-</header>
-<main>
-  <section class="map-card">
-    <div class="map-bar">
-      <div class="zones" id="zones"></div>
-      <div>
-        <button type="button" class="zbtn" id="zout">－</button>
-        <button type="button" class="zbtn" id="zin">＋</button>
-        <button type="button" class="zbtn" id="zrst">↺</button>
+    return `
+      <div class="print-share-map-page">
+        <div class="print-header">
+          <div>
+            <h1>${esc(titleStr)}</h1>
+            <div class="print-meta">作成日時: ${esc(nowStr)}${sel.onlyUnp ? ' ／ 未購入のみ' : ''}</div>
+          </div>
+          <div class="print-meta" style="text-align:right;">
+            対象: <strong>${sel.entries.length}${sel.isCorp ? 'ブース' : 'サークル'}（${sel.itemCount}点）</strong><br>
+            未購入合計: <strong>${yen(sel.remaining)}</strong>
+          </div>
+        </div>
+        ${svgMarkup ? `
+          <section class="print-map-section">
+            <h2 class="print-map-title">配置マップ：${esc(sel.selGroup)}（色塗り箇所の番号が2ページ目以降の番号と一致）</h2>
+            <div class="print-map-box">${svgMarkup}</div>
+            <div class="print-legend">
+              <span>■ 色塗り（優先度）: 赤=S / 橙=A / 緑=B / 灰=C</span>
+              <span>■ 番号（1, 2, 3...）が下のリストと一致しています</span>
+            </div>
+          </section>
+        ` : ''}
       </div>
-    </div>
-    <div class="map-box" id="mapbox">${interactiveSvg}</div>
-    <div class="hint">■ ドラッグで移動・ピンチ/ホイールで拡大・色塗りの席をタップすると下の該当リストへ移動します（お品書き画像はタップで拡大）</div>
-  </section>
-  <section>${cardsHtml}</section>
-</main>
-<div class="lb" id="lb">
-  <div class="lb-top"><span id="lbcap"></span><button type="button" id="lbcls">閉じる ✕</button></div>
-  <div class="lb-body" id="lbb"><img id="lbimg" alt="拡大"></div>
-</div>
-<script>
-(()=>{
-const KEY=${JSON.stringify(shareKey)};
-const BASE=${baseVbJson};
-const ZONES=${zonesJson};
-const DESKS=${focusDesksJson};
-let vb=[...BASE];
-const box=document.getElementById('mapbox');
-const svg=box.querySelector('svg');
-function setVb(n){
-  let[x,y,w,h]=n;
-  const minW=BASE[2]/12,maxW=BASE[2]*1.05;
-  if(w<minW){const s=minW/w;x-=(minW-w)/2;y-=(h*s-h)/2;w=minW;h*=s}
-  if(w>maxW){const s=maxW/w;x-=(maxW-w)/2;y-=(h*s-h)/2;w=maxW;h*=s}
-  vb=[x,y,w,h];
-  if(svg)svg.setAttribute('viewBox',vb.map(v=>v.toFixed(1)).join(' '));
-}
-function focusDesks(){
-  if(!DESKS.length)return;
-  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
-  DESKS.forEach(d=>{x0=Math.min(x0,d[0]);y0=Math.min(y0,d[1]);x1=Math.max(x1,d[0]+d[2]);y1=Math.max(y1,d[1]+d[3])});
-  const r=box.getBoundingClientRect(),asp=(r.width&&r.height)?r.width/r.height:1.4;
-  let w=Math.max(x1-x0,BASE[2]*0.2)*1.5,h=Math.max(y1-y0,BASE[3]*0.2)*1.5;
-  if(w/h<asp)w=h*asp;else h=w/asp;
-  setVb([(x0+x1)/2-w/2,(y0+y1)/2-h/2,w,h]);
-}
-const zc=document.getElementById('zones');
-ZONES.forEach(z=>{
-  const b=document.createElement('button');b.className='zbtn'+(z.id==='all'?' active':'');b.textContent=z.label;
-  b.onclick=()=>{zc.querySelectorAll('.zbtn').forEach(x=>x.classList.remove('active'));b.classList.add('active');setVb(z.vb||BASE)};
-  zc.appendChild(b);
-});
-if(DESKS.length){
-  const fb=document.createElement('button');fb.className='zbtn focus';fb.textContent='対象席へ';
-  fb.onclick=()=>{zc.querySelectorAll('.zbtn').forEach(x=>x.classList.remove('active'));focusDesks()};
-  zc.appendChild(fb);
-}
-function zoom(f,cx,cy){
-  const r=box.getBoundingClientRect();
-  const px=cx??(r.left+r.width/2),py=cy??(r.top+r.height/2);
-  const sc=Math.min(r.width/vb[2],r.height/vb[3])||1;
-  const ox=r.left+(r.width-vb[2]*sc)/2,oy=r.top+(r.height-vb[3]*sc)/2;
-  const sx=vb[0]+(px-ox)/sc,sy=vb[1]+(py-oy)/sc;
-  const nw=vb[2]/f,nh=vb[3]/f;
-  setVb([sx-((sx-vb[0])/vb[2])*nw,sy-((sy-vb[1])/vb[3])*nh,nw,nh]);
-}
-document.getElementById('zin').onclick=()=>zoom(1.45);
-document.getElementById('zout').onclick=()=>zoom(1/1.45);
-document.getElementById('zrst').onclick=()=>setVb(BASE);
-box.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?1.22:1/1.22,e.clientX,e.clientY)},{passive:false});
-const ptrs=new Map();let drag=null,pinch=null;
-box.addEventListener('pointerdown',e=>{
-  box.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
-  if(ptrs.size===1){drag={id:e.pointerId,x:e.clientX,y:e.clientY,vb:[...vb],moved:false,el:e.target};pinch=null}
-  else if(ptrs.size===2){const a=[...ptrs.values()];pinch={d:Math.hypot(a[1].x-a[0].x,a[1].y-a[0].y)||1,vb:[...vb]};drag=null}
-});
-box.addEventListener('pointermove',e=>{
-  if(!ptrs.has(e.pointerId))return;ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
-  if(ptrs.size===2&&pinch){
-    const a=[...ptrs.values()],nd=Math.hypot(a[1].x-a[0].x,a[1].y-a[0].y)||1,f=nd/pinch.d;
-    const nw=pinch.vb[2]/f,nh=pinch.vb[3]/f;
-    setVb([pinch.vb[0]+(pinch.vb[2]-nw)/2,pinch.vb[1]+(pinch.vb[3]-nh)/2,nw,nh]);
-  }else if(ptrs.size===1&&drag&&drag.id===e.pointerId){
-    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-    if(!drag.moved&&Math.hypot(dx,dy)>7)drag.moved=true;
-    if(drag.moved){
-      const r=box.getBoundingClientRect(),sc=Math.min(r.width/drag.vb[2],r.height/drag.vb[3])||1;
-      setVb([drag.vb[0]-dx/sc,drag.vb[1]-dy/sc,drag.vb[2],drag.vb[3]]);
-    }
+      <section class="print-list-section">
+        <h2 class="print-map-title">買うものリスト・お品書き・Xリンク（全${sel.entries.length}件）</h2>
+        ${cardsHtml}
+      </section>
+    `;
   }
-});
-const end=e=>{
-  const tap=drag&&drag.id===e.pointerId&&!drag.moved&&ptrs.size===1;
-  const el=drag&&drag.el;
-  ptrs.delete(e.pointerId);if(ptrs.size<2)pinch=null;if(ptrs.size===0)drag=null;
-  if(tap&&el){
-    const hit=el.closest&&el.closest('[data-card]');
-    if(hit){const c=document.getElementById(hit.dataset.card);if(c)c.scrollIntoView({behavior:'smooth',block:'start'})}
-  }
-};
-box.addEventListener('pointerup',end);box.addEventListener('pointercancel',end);
 
-// Interactive status persistence in localStorage
-let saved={};try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')}catch{}
-function applySt(ikey,st){
-  const row=document.querySelector('.item[data-ikey="'+ikey+'"]');
-  if(!row)return;
-  row.className='item st-'+st;
-  const btn=row.querySelector('.chk');if(btn)btn.classList.toggle('on',st==='purchased');
-  const sel=row.querySelector('.stsel');if(sel){sel.value=st;sel.className='stsel st-'+st}
-  saved[ikey]=st;try{localStorage.setItem(KEY,JSON.stringify(saved))}catch{}
-  recalc();
-}
-function recalc(){
-  let rem=0,cnt=0;
-  document.querySelectorAll('.item').forEach(r=>{
-    if(r.classList.contains('st-unpurchased')){rem+=Number(r.dataset.price)||0;cnt++}
-  });
-  document.getElementById('rem').textContent='残り ¥'+rem.toLocaleString('ja-JP')+'（'+cnt+'点）';
-}
-Object.entries(saved).forEach(([k,v])=>applySt(k,v));
-recalc();
-document.addEventListener('click',e=>{
-  const t=e.target.closest('[data-toggle]');
-  if(t){const r=t.closest('.item');applySt(t.dataset.toggle,r.classList.contains('st-purchased')?'unpurchased':'purchased');return}
-  const z=e.target.closest('[data-zoom-src]');
-  if(z){const img=document.getElementById('lbimg');img.classList.remove('zoomed');img.src=z.dataset.zoomSrc;document.getElementById('lbcap').textContent=z.dataset.zoomLabel;document.getElementById('lb').classList.add('open')}
-});
-document.addEventListener('change',e=>{const s=e.target.closest('[data-sel]');if(s)applySt(s.dataset.sel,s.value)});
-document.getElementById('lbcls').onclick=()=>document.getElementById('lb').classList.remove('open');
-document.getElementById('lbimg').onclick=e=>e.target.classList.toggle('zoomed');
-document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getElementById('lb').classList.remove('open')};
-})();
-</script>
-</body>
-</html>`;
+  async function handleSharePDF() {
+    const sel = getShareSelection();
+    if (!sel.entries.length) {
+      showToast('共有対象のサークル・ブースがありません');
+      return;
+    }
+
+    const prevTitle = document.title;
+    document.title = `c109-share-${sel.label}`;
+
+    const printArea = $('print-area');
+    printArea.innerHTML = buildSharePdfHtml(sel);
+    $('modal-share').classList.add('hidden');
+
+    // お品書き画像・サークルカットの読み込み完了を待ってから印刷（PDF保存）を起動
+    const imgs = Array.from(printArea.querySelectorAll('img'));
+    await Promise.all(imgs.map((img) => {
+      if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+      return new Promise((res) => { img.onload = res; img.onerror = res; });
+    }));
+
+    window.print();
+    setTimeout(() => { document.title = prevTitle; }, 1200);
   }
 
   async function refreshShareModalPreview() {
@@ -3235,10 +3068,9 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
     const urlBadge = $('sh-url-len-badge');
     const hasEntries = sel.entries.length > 0;
 
-    $('btn-share-html').disabled = !hasEntries;
+    $('btn-share-pdf').disabled = !hasEntries;
     $('btn-share-url').disabled = !hasEntries;
     $('btn-share-url-preview').disabled = !hasEntries;
-    $('btn-share-partial-json').disabled = !hasEntries;
 
     if (!hasEntries) {
       box.classList.add('is-empty');
@@ -3248,7 +3080,7 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
     }
 
     box.classList.remove('is-empty');
-    box.textContent = `共有対象: ${sel.entries.length}${sel.isCorp ? 'ブース' : 'サークル'} ／ 商品 ${sel.itemCount}点（残り ${yen(sel.remaining)}） ／ 画像 ${sel.menuImgCount}枚`;
+    box.textContent = `共有対象: ${sel.entries.length}${sel.isCorp ? 'ブース' : 'サークル'} ／ 商品 ${sel.itemCount}点（残り ${yen(sel.remaining)}） ／ お品書き等画像 ${sel.menuImgCount}枚`;
 
     try {
       const url = await buildCompactShareUrl(sel);
@@ -3259,7 +3091,6 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
   }
 
   function openShareModal() {
-    // 現在表示中のエリア・日程を初期選択にする
     const curGroup = state.activeMapGroup || '東1-3';
     if ($('sh-group').querySelector(`option[value="${curGroup}"]`)) {
       $('sh-group').value = curGroup;
@@ -3268,41 +3099,6 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
     $('sh-only-unpurchased').checked = false;
     $('modal-share').classList.remove('hidden');
     refreshShareModalPreview();
-  }
-
-  async function handleShareHtmlFile() {
-    const sel = getShareSelection();
-    if (!sel.entries.length) return;
-    const html = generateStandaloneShareHtml(sel);
-    const filename = `c109-share-${sel.label}.html`;
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-
-    // iPhone Safari等のネイティブ共有シート（AirDrop/LINE/Discord等）が使える場合は直接起動
-    try {
-      const file = new File([blob], filename, { type: 'text/html' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: `C109 共有リスト（${sel.label}）`,
-          text: `コミケ C109 買い物リスト（${sel.label}・${sel.entries.length}件）`,
-          files: [file]
-        });
-        showToast('共有用HTMLファイルを送信しました');
-        return;
-      }
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
-    }
-
-    // PC・非対応ブラウザはファイルダウンロード
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`共有用HTMLファイルを保存しました（${filename}）`);
   }
 
   async function handleCopyShareUrl() {
@@ -3315,31 +3111,6 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
     } catch {
       prompt('以下の短縮共有URLをコピーして共有してください：', url);
     }
-  }
-
-  function handleExportPartialJSON() {
-    const sel = getShareSelection();
-    if (!sel.entries.length) return;
-    const payload = {
-      version: 2,
-      partial: true,
-      label: sel.label,
-      exportedAt: new Date().toISOString(),
-      circles: sel.isCorp ? [] : sel.entries,
-      corporate: sel.isCorp ? sel.entries : [],
-      maps: {}
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const filename = `c109-share-${sel.label}.json`;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`部分共有JSONを書き出しました（${filename}）`);
   }
 
   function openSharedViewModal(decoded) {
@@ -3392,8 +3163,7 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
       ${svgHtml ? `<div class="shared-view-map-box">${svgHtml}</div>` : ''}
       <div class="card-list">${cardsHtml}</div>
       <div class="modal-footer">
-        <button type="button" class="btn-secondary" id="btn-shared-close-footer">閉じる</button>
-        <button type="button" class="btn-primary" id="btn-shared-import">自分のアプリに追加（マージ）</button>
+        <button type="button" class="btn-secondary" id="btn-shared-close-footer" style="margin-left:auto;">閉じる</button>
       </div>
     `;
 
@@ -3405,15 +3175,6 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
     };
     $('btn-close-shared-view').onclick = closeFn;
     $('btn-shared-close-footer').onclick = closeFn;
-    $('btn-shared-import').onclick = async () => {
-      if (!confirm(`この共有リスト（${decoded.entries.length}件）を自分のアプリに追加しますか？\n※既存データは消えません。`)) return;
-      await mergeImportedData(
-        decoded.isCorp ? [] : decoded.entries,
-        decoded.isCorp ? decoded.entries : []
-      );
-      closeFn();
-      showToast(`共有リスト（${decoded.entries.length}件）をアプリに追加しました！`);
-    };
 
     $('modal-shared-view').classList.remove('hidden');
   }
@@ -3631,7 +3392,7 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
     $('sh-group').addEventListener('change', refreshShareModalPreview);
     $('sh-day').addEventListener('change', refreshShareModalPreview);
     $('sh-only-unpurchased').addEventListener('change', refreshShareModalPreview);
-    $('btn-share-html').addEventListener('click', handleShareHtmlFile);
+    $('btn-share-pdf').addEventListener('click', handleSharePDF);
     $('btn-share-url').addEventListener('click', handleCopyShareUrl);
     $('btn-share-url-preview').addEventListener('click', async () => {
       const sel = getShareSelection();
@@ -3642,7 +3403,6 @@ document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getEl
       $('modal-share').classList.add('hidden');
       if (decoded) openSharedViewModal(decoded);
     });
-    $('btn-share-partial-json').addEventListener('click', handleExportPartialJSON);
     window.addEventListener('hashchange', checkIncomingShareHash);
 
     // サークル絞り込み・並び替え
