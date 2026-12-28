@@ -2642,6 +2642,18 @@
       const cpList = Array.isArray(parsed.corporate) ? parsed.corporate : [];
       const mObj = parsed.maps && typeof parsed.maps === 'object' ? parsed.maps : {};
 
+      if (parsed.partial) {
+        const okMerge = confirm(
+          `共有ファイル「${parsed.label || '部分データ'}」を取り込みますか？\n\n` +
+          `サークル: ${cList.length}件 / 企業: ${cpList.length}件（お品書き画像含む）\n` +
+          `※現在のデータは消さずに「追加（マージ）」されます。`
+        );
+        if (!okMerge) return;
+        await mergeImportedData(cList, cpList);
+        showToast(`共有データを追加しました（サークル${cList.length}件・企業${cpList.length}件）`);
+        return;
+      }
+
       const ok = confirm(
         `JSONデータを読み込みますか？\n\n` +
         `サークル: ${cList.length}件 / 企業: ${cpList.length}件 / カスタムマップ: ${Object.keys(mObj).length}件\n` +
@@ -2655,6 +2667,767 @@
       showToast(`データを復元しました（サークル${cList.length}件・企業${cpList.length}件）`);
     } catch (err) {
       alert(`インポートに失敗しました：\n${err.message || err}`);
+    }
+  }
+
+  async function mergeImportedData(circlesToAdd, corpsToAdd) {
+    for (const rawC of circlesToAdd || []) {
+      const c = { ...rawC, id: rawC.id || newId('c') };
+      if (!c.seat) {
+        const found = lookupC109Seat(c.space, HALL_TO_GROUP[c.hall]);
+        if (found) {
+          c.seat = { group: found.group, block: found.block, num: found.num };
+          c.pin = found.pin;
+        }
+      }
+      await dbPut('circles', c);
+    }
+    for (const rawCp of corpsToAdd || []) {
+      const cp = { ...rawCp, id: rawCp.id || newId('cp') };
+      await dbPut('corporate', cp);
+    }
+    await loadAllFromDB();
+    renderAll();
+  }
+
+  /* ==================== 共有機能（HTMLファイル / 圧縮短縮URL / 部分JSON） ==================== */
+  const PRIO_CODES = ['S', 'A', 'B', 'C'];
+  const STATUS_CODES = ['unpurchased', 'purchased', 'soldout', 'absent'];
+
+  function packXUrl(u) {
+    const s = safeUrl(u);
+    if (!s) return '';
+    const m = s.match(/^https:\/\/(?:x\.com|twitter\.com)\/(.+)$/i);
+    return m ? '@' + m[1] : s;
+  }
+
+  function unpackXUrl(v) {
+    if (!v) return '';
+    if (v.startsWith('@')) return 'https://x.com/' + v.slice(1);
+    return safeUrl(v);
+  }
+
+  function bytesToBase64Url(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function base64UrlToBytes(b64u) {
+    const pad = b64u.length % 4 ? '='.repeat(4 - (b64u.length % 4)) : '';
+    const bin = atob(b64u.replace(/-/g, '+').replace(/_/g, '/') + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function compressTextToHash(text) {
+    const rawBytes = new TextEncoder().encode(text);
+    if (typeof CompressionStream === 'function') {
+      try {
+        const cs = new CompressionStream('deflate-raw');
+        const writer = cs.writable.getWriter();
+        writer.write(rawBytes);
+        writer.close();
+        const buf = await new Response(cs.readable).arrayBuffer();
+        return '#s=' + bytesToBase64Url(new Uint8Array(buf));
+      } catch {
+        // fallback below
+      }
+    }
+    return '#s0=' + bytesToBase64Url(rawBytes);
+  }
+
+  async function decompressHashToText(hashStr) {
+    if (hashStr.startsWith('#s=')) {
+      const bytes = base64UrlToBytes(hashStr.slice(3));
+      const ds = new DecompressionStream('deflate-raw');
+      const writer = ds.writable.getWriter();
+      writer.write(bytes);
+      writer.close();
+      const buf = await new Response(ds.readable).arrayBuffer();
+      return new TextDecoder().decode(buf);
+    }
+    if (hashStr.startsWith('#s0=')) {
+      return new TextDecoder().decode(base64UrlToBytes(hashStr.slice(4)));
+    }
+    return null;
+  }
+
+  function getShareSelection() {
+    const selGroup = $('sh-group').value;
+    const selDay = $('sh-day').value;
+    const onlyUnp = $('sh-only-unpurchased').checked;
+    const isCorp = isCorporateMapGroup(selGroup);
+    const mapGroup = isCorp ? selGroup : (GROUP_HALLS[selGroup] ? selGroup : (HALL_TO_GROUP[selGroup] || '東1-3'));
+
+    const cloneFilterItems = (items) => {
+      const arr = (items || []).map((it) => ({ ...it }));
+      return onlyUnp ? arr.filter((it) => it.status === 'unpurchased') : arr;
+    };
+
+    let entries = [];
+    if (isCorp) {
+      entries = [...state.corporate]
+        .filter((cp) => {
+          const r = resolveCorpBooth(cp);
+          return r && r.group === mapGroup;
+        })
+        .sort((a, b) => String(a.boothNo || '').localeCompare(String(b.boothNo || ''), 'ja', { numeric: true }))
+        .map((cp) => ({ ...cp, items: cloneFilterItems(cp.items) }))
+        .filter((cp) => !onlyUnp || cp.items.length > 0);
+    } else {
+      entries = [...state.circles]
+        .filter((c) => {
+          if (selDay !== 'all' && c.day !== selDay) return false;
+          if (GROUP_HALLS[selGroup]) return GROUP_HALLS[selGroup].includes(c.hall);
+          return c.hall === selGroup;
+        })
+        .sort((a, b) => {
+          const da = DAY_ORDER.indexOf(a.day);
+          const db = DAY_ORDER.indexOf(b.day);
+          if (da !== db) return (da === -1 ? 99 : da) - (db === -1 ? 99 : db);
+          return compareSpace(a, b);
+        })
+        .map((c) => ({ ...c, items: cloneFilterItems(c.items) }))
+        .filter((c) => !onlyUnp || c.items.length > 0);
+    }
+
+    let itemCount = 0;
+    let menuImgCount = 0;
+    let remaining = 0;
+    for (const e of entries) {
+      menuImgCount += (e.menus ? e.menus.length : 0) + (e.cut ? 1 : 0);
+      for (const it of e.items || []) {
+        itemCount++;
+        if (it.status === 'unpurchased') remaining += Math.max(0, Number(it.price) || 0);
+      }
+    }
+
+    const dayLabel = isCorp ? '企業' : (selDay === 'all' ? '全日程' : selDay);
+    const label = isCorp ? `${selGroup}` : `${dayLabel}_${selGroup}`;
+
+    return {
+      isCorp,
+      selGroup,
+      mapGroup,
+      day: isCorp ? 'all' : selDay,
+      dayLabel,
+      label,
+      onlyUnp,
+      entries,
+      itemCount,
+      menuImgCount,
+      remaining
+    };
+  }
+
+  async function buildCompactShareUrl(sel) {
+    let payload;
+    if (sel.isCorp) {
+      payload = [
+        1, 1, 0, sel.mapGroup,
+        sel.entries.map((cp) => [
+          cp.boothNo || '',
+          cp.booth || '',
+          packXUrl(cp.url),
+          cp.memo || '',
+          (cp.items || []).map((it) => [
+            it.name || '',
+            Math.max(0, Number(it.price) || 0),
+            Math.max(0, PRIO_CODES.indexOf(it.prio || 'B')),
+            Math.max(0, STATUS_CODES.indexOf(it.status || 'unpurchased'))
+          ])
+        ])
+      ];
+    } else {
+      const dayIdx = DAY_ORDER.indexOf(sel.day);
+      payload = [
+        1, 0, dayIdx, sel.mapGroup,
+        sel.entries.map((c) => [
+          Math.max(0, DAY_ORDER.indexOf(c.day)),
+          Math.max(0, HALL_ORDER.indexOf(c.hall)),
+          c.space || '',
+          c.name || '',
+          Math.max(0, PRIO_CODES.indexOf(c.prio || 'B')),
+          packXUrl(c.xurl),
+          c.memo || '',
+          (c.items || []).map((it) => [
+            it.name || '',
+            Math.max(0, Number(it.price) || 0),
+            Math.max(0, PRIO_CODES.indexOf(it.prio || 'B')),
+            Math.max(0, STATUS_CODES.indexOf(it.status || 'unpurchased'))
+          ])
+        ])
+      ];
+    }
+
+    const hash = await compressTextToHash(JSON.stringify(payload));
+    const base = `${location.origin}${location.pathname}`;
+    return base + hash;
+  }
+
+  async function decodeCompactShareHash(hashStr) {
+    const jsonText = await decompressHashToText(hashStr);
+    if (!jsonText) return null;
+    const arr = JSON.parse(jsonText);
+    if (!Array.isArray(arr) || arr[0] !== 1) return null;
+    const isCorp = arr[1] === 1;
+    const dayIdx = arr[2];
+    const mapGroup = arr[3];
+    const rawEntries = Array.isArray(arr[4]) ? arr[4] : [];
+
+    if (isCorp) {
+      const entries = rawEntries.map((r) => ({
+        id: newId('cp'),
+        boothNo: r[0] || '',
+        booth: r[1] || '',
+        url: unpackXUrl(r[2]),
+        memo: r[3] || '',
+        menus: [],
+        items: (r[4] || []).map((it) => ({
+          name: it[0] || '',
+          price: Number(it[1]) || 0,
+          prio: PRIO_CODES[it[2]] || 'B',
+          status: STATUS_CODES[it[3]] || 'unpurchased'
+        }))
+      }));
+      return { isCorp: true, day: 'all', mapGroup, title: `共有リスト：${mapGroup}`, entries };
+    }
+
+    const entries = rawEntries.map((r) => {
+      const hall = HALL_ORDER[r[1]] || '東1';
+      const space = r[2] || '';
+      const found = lookupC109Seat(space, HALL_TO_GROUP[hall]);
+      return {
+        id: newId('c'),
+        day: DAY_ORDER[r[0]] || '1日目',
+        hall,
+        space,
+        name: r[3] || '',
+        author: '',
+        prio: PRIO_CODES[r[4]] || 'B',
+        xurl: unpackXUrl(r[5]),
+        melonurl: '',
+        memo: r[6] || '',
+        cut: '',
+        menus: [],
+        seat: found ? { group: found.group, block: found.block, num: found.num } : null,
+        pin: found ? found.pin : null,
+        items: (r[7] || []).map((it) => ({
+          name: it[0] || '',
+          price: Number(it[1]) || 0,
+          prio: PRIO_CODES[it[2]] || 'B',
+          status: STATUS_CODES[it[3]] || 'unpurchased'
+        }))
+      };
+    });
+    const dayLabel = dayIdx >= 0 && DAY_ORDER[dayIdx] ? DAY_ORDER[dayIdx] : '全日程';
+    return { isCorp: false, day: dayLabel, mapGroup, title: `共有リスト：${dayLabel} ${mapGroup}`, entries };
+  }
+
+  function generateStandaloneShareHtml(sel) {
+    const shareKey = `c109_share_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const { seatMap } = sel.isCorp
+      ? buildCorpHighlightMap(sel.entries, sel.mapGroup)
+      : buildSeatHighlightMap(sel.entries, sel.mapGroup);
+    const svgMarkup = buildPrintVectorSvg(sel.mapGroup, seatMap);
+    const mapData = window.C109_MAP_DATA && window.C109_MAP_DATA[sel.mapGroup];
+    const baseVb = mapData ? mapData.vb : [0, 0, 1000, 1000];
+    const zones = mapData && mapData.zones ? mapData.zones : [{ id: 'all', label: '全体', vb: null }];
+
+    const seatCardsAnchor = {};
+    for (const info of seatMap.values()) {
+      const firstNum = info.entries[0] ? info.entries[0].num : 1;
+      seatCardsAnchor[info.key] = `card-${firstNum}`;
+    }
+
+    // Add interactive data-card attributes onto highlighted seats in SVG
+    let interactiveSvg = svgMarkup;
+    if (mapData) {
+      const overlayHitRects = [];
+      const pad = Math.round(Math.min(baseVb[2], baseVb[3]) * 0.014);
+      for (const info of seatMap.values()) {
+        const [x, y, w, h] = info.desk;
+        const firstNum = info.entries[0] ? info.entries[0].num : 1;
+        overlayHitRects.push(
+          `<rect class="hit" data-card="card-${firstNum}" x="${(x - pad).toFixed(1)}" y="${(y - pad).toFixed(1)}" width="${(w + pad * 2).toFixed(1)}" height="${(h + pad * 2).toFixed(1)}" fill="transparent" style="cursor:pointer"/>`
+        );
+      }
+      interactiveSvg = svgMarkup.replace('</svg>', `<g>${overlayHitRects.join('')}</g></svg>`);
+    }
+
+    const cardsHtml = sel.entries.map((entry, idx) => {
+      const num = idx + 1;
+      const prio = sel.isCorp ? getCorpTopPrio(entry.items) : (entry.prio || 'B');
+      const title = sel.isCorp ? entry.booth : entry.name;
+      const locText = sel.isCorp ? `No.${entry.boothNo}` : `${entry.day} ${entry.hall} ${entry.space}`;
+      const xHref = sel.isCorp ? safeUrl(entry.url) : safeUrl(entry.xurl);
+      const melonHref = sel.isCorp ? '' : safeUrl(entry.melonurl);
+
+      const imgs = [];
+      if (!sel.isCorp && entry.cut) imgs.push({ src: entry.cut, label: 'サークルカット' });
+      (entry.menus || []).forEach((src, i) => imgs.push({ src, label: `お品書き ${i + 1}` }));
+
+      const imgsHtml = imgs.length ? `
+        <div class="img-strip">
+          ${imgs.map((im) => `<button type="button" class="img-btn" data-zoom-src="${esc(im.src)}" data-zoom-label="${esc(title + ' - ' + im.label)}"><img src="${esc(im.src)}" alt="${esc(im.label)}"><span>${esc(im.label)}</span></button>`).join('')}
+        </div>
+      ` : '';
+
+      const itemsHtml = (entry.items || []).map((it, j) => {
+        const st = STATUS_CODES.includes(it.status) ? it.status : 'unpurchased';
+        const itemKey = `${idx}_${j}`;
+        return `
+          <div class="item st-${esc(st)}" data-ikey="${itemKey}" data-price="${Math.max(0, Number(it.price) || 0)}">
+            <button type="button" class="chk ${st === 'purchased' ? 'on' : ''}" data-toggle="${itemKey}">✓</button>
+            <span class="pr p-${esc(it.prio || 'B')}">${esc(it.prio || 'B')}</span>
+            <span class="iname">${esc(it.name || '（無題）')}</span>
+            <span class="iprice">${yen(it.price)}</span>
+            <select class="stsel st-${esc(st)}" data-sel="${itemKey}">
+              <option value="unpurchased" ${st === 'unpurchased' ? 'selected' : ''}>未購入</option>
+              <option value="purchased" ${st === 'purchased' ? 'selected' : ''}>購入済み</option>
+              <option value="soldout" ${st === 'soldout' ? 'selected' : ''}>売り切れ</option>
+              <option value="absent" ${st === 'absent' ? 'selected' : ''}>不参加</option>
+            </select>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <article class="card p-border-${esc(prio)}" id="card-${num}">
+          <div class="card-head">
+            <span class="num p-${esc(prio)}">#${num}</span>
+            <span class="loc">${esc(locText)}</span>
+            <span class="pr p-${esc(prio)}">${esc(prio)}</span>
+            <strong class="cname">${esc(title)}</strong>
+          </div>
+          ${(!sel.isCorp && entry.author) ? `<div class="author">${esc(entry.author)}</div>` : ''}
+          ${(xHref || melonHref) ? `
+            <div class="links">
+              ${xHref ? `<a class="lnk lnk-x" href="${esc(xHref)}" target="_blank" rel="noopener noreferrer">${sel.isCorp ? '🔗 公式 / X ↗' : '𝕏 (Twitter) ↗'}</a>` : ''}
+              ${melonHref ? `<a class="lnk lnk-m" href="${esc(melonHref)}" target="_blank" rel="noopener noreferrer">🍈 メロンブックス ↗</a>` : ''}
+            </div>
+          ` : ''}
+          ${entry.memo ? `<div class="memo">${esc(entry.memo)}</div>` : ''}
+          ${imgsHtml}
+          <div class="items">${itemsHtml || '<div class="muted">商品未登録</div>'}</div>
+        </article>
+      `;
+    }).join('');
+
+    const titleStr = `C109 共有リスト：${sel.isCorp ? sel.mapGroup : `${sel.dayLabel} ${sel.selGroup}`}`;
+    const zonesJson = JSON.stringify(zones).replace(/</g, '\\u003c');
+    const baseVbJson = JSON.stringify(baseVb);
+    const focusDesks = Array.from(seatMap.values()).map((v) => v.desk);
+    const focusDesksJson = JSON.stringify(focusDesks);
+
+    return `<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>${esc(titleStr)}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic UI",sans-serif;background:#f1f5f9;color:#0f172a;font-size:14.5px;line-height:1.45}
+header{position:sticky;top:0;z-index:20;background:linear-gradient(135deg,#0f172a,#1d4ed8);color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+header h1{margin:0;font-size:15px;font-weight:800}
+.rem{background:rgba(15,23,42,.35);padding:3px 10px;border-radius:999px;font-weight:800;font-size:13px;white-space:nowrap}
+main{max-width:860px;margin:0 auto;padding:10px}
+.map-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:9px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
+.map-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:7px}
+.zones{display:flex;flex-wrap:wrap;gap:5px}
+.zbtn{border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;border-radius:6px;padding:4px 9px;font-size:12px;font-weight:700;cursor:pointer}
+.zbtn.active{background:#0f172a;color:#fff;border-color:#0f172a}
+.zbtn.focus{background:#eff6ff;color:#1d4ed8;border-color:#93c5fd}
+.map-box{height:340px;border:1px solid #cbd5e1;border-radius:9px;overflow:hidden;background:#f8fafc;touch-action:none;cursor:grab}
+.map-box svg{width:100%;height:100%;display:block}
+.hint{font-size:11.5px;color:#64748b;margin-top:6px}
+.card{background:#fff;border:1px solid #e2e8f0;border-left:5px solid #475569;border-radius:11px;padding:11px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.06);scroll-margin-top:62px}
+.p-border-S{border-left-color:#dc2626}.p-border-A{border-left-color:#f97316}.p-border-B{border-left-color:#10b981}.p-border-C{border-left-color:#64748b}
+.card-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.num{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 6px;border-radius:999px;color:#fff;font-weight:900;font-size:12px}
+.pr{display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;border-radius:5px;color:#fff;font-weight:900;font-size:11px}
+.p-S{background:#dc2626}.p-A{background:#f97316}.p-B{background:#10b981}.p-C{background:#64748b}
+.loc{background:#dbeafe;color:#1e3a8a;padding:2px 7px;border-radius:6px;font-weight:800;font-size:12px}
+.cname{font-size:16px}
+.author{font-size:12px;color:#475569;margin-top:2px}
+.links{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+.lnk{display:inline-flex;align-items:center;padding:4px 9px;border-radius:6px;font-size:12px;font-weight:700;text-decoration:none}
+.lnk-x{background:#0f172a;color:#fff}.lnk-m{background:#ecfdf5;color:#047857;border:1px solid #6ee7b7}
+.memo{margin-top:7px;padding:6px 8px;border-radius:7px;background:#fffbeb;border:1px solid #fde68a;color:#78350f;font-size:12.5px;white-space:pre-wrap}
+.img-strip{display:flex;gap:8px;overflow-x:auto;margin-top:9px;padding-bottom:3px}
+.img-btn{flex-shrink:0;border:1px solid #cbd5e1;border-radius:8px;padding:0;background:#f8fafc;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;width:110px}
+.img-btn img{width:110px;height:110px;object-fit:cover;display:block}
+.img-btn span{font-size:10.5px;font-weight:700;padding:3px;color:#334155;text-align:center}
+.items{margin-top:9px;padding-top:8px;border-top:1px solid #e2e8f0;display:flex;flex-direction:column;gap:6px}
+.item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0}
+.item.st-purchased{background:#f0fdf4;border-color:#bbf7d0}.item.st-soldout{background:#fff1f2;border-color:#fecdd3}.item.st-absent{background:#f1f5f9;opacity:.75}
+.item.st-purchased .iname,.item.st-soldout .iname,.item.st-absent .iname{text-decoration:line-through;color:#64748b}
+.chk{width:28px;height:28px;border-radius:7px;border:2px solid #cbd5e1;background:#fff;color:transparent;font-weight:900;cursor:pointer;flex-shrink:0}
+.chk.on{background:#059669;border-color:#059669;color:#fff}
+.iname{flex:1;font-weight:600;word-break:break-word}
+.iprice{font-weight:800;white-space:nowrap}
+.stsel{border-radius:7px;padding:4px 6px;font-size:12px;font-weight:800;border:1px solid #cbd5e1;background:#eff6ff;color:#1d4ed8}
+.stsel.st-purchased{background:#dcfce7;color:#059669;border-color:#86efac}
+.stsel.st-soldout{background:#ffe4e6;color:#e11d48;border-color:#fda4af}
+.stsel.st-absent{background:#e2e8f0;color:#64748b}
+.lb{position:fixed;inset:0;z-index:99;background:rgba(2,6,23,.94);display:none;flex-direction:column}
+.lb.open{display:flex}
+.lb-top{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;color:#fff}
+.lb-top button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.35);border-radius:8px;padding:6px 12px;font-weight:800;cursor:pointer}
+.lb-body{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center;padding:10px}
+.lb-body img{max-width:100%;max-height:100%;object-fit:contain}
+.lb-body img.zoomed{max-width:none;max-height:none;width:180%}
+.muted{color:#64748b;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>${esc(titleStr)}</h1>
+  <div class="rem" id="rem">残り ¥0</div>
+</header>
+<main>
+  <section class="map-card">
+    <div class="map-bar">
+      <div class="zones" id="zones"></div>
+      <div>
+        <button type="button" class="zbtn" id="zout">－</button>
+        <button type="button" class="zbtn" id="zin">＋</button>
+        <button type="button" class="zbtn" id="zrst">↺</button>
+      </div>
+    </div>
+    <div class="map-box" id="mapbox">${interactiveSvg}</div>
+    <div class="hint">■ ドラッグで移動・ピンチ/ホイールで拡大・色塗りの席をタップすると下の該当リストへ移動します（お品書き画像はタップで拡大）</div>
+  </section>
+  <section>${cardsHtml}</section>
+</main>
+<div class="lb" id="lb">
+  <div class="lb-top"><span id="lbcap"></span><button type="button" id="lbcls">閉じる ✕</button></div>
+  <div class="lb-body" id="lbb"><img id="lbimg" alt="拡大"></div>
+</div>
+<script>
+(()=>{
+const KEY=${JSON.stringify(shareKey)};
+const BASE=${baseVbJson};
+const ZONES=${zonesJson};
+const DESKS=${focusDesksJson};
+let vb=[...BASE];
+const box=document.getElementById('mapbox');
+const svg=box.querySelector('svg');
+function setVb(n){
+  let[x,y,w,h]=n;
+  const minW=BASE[2]/12,maxW=BASE[2]*1.05;
+  if(w<minW){const s=minW/w;x-=(minW-w)/2;y-=(h*s-h)/2;w=minW;h*=s}
+  if(w>maxW){const s=maxW/w;x-=(maxW-w)/2;y-=(h*s-h)/2;w=maxW;h*=s}
+  vb=[x,y,w,h];
+  if(svg)svg.setAttribute('viewBox',vb.map(v=>v.toFixed(1)).join(' '));
+}
+function focusDesks(){
+  if(!DESKS.length)return;
+  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
+  DESKS.forEach(d=>{x0=Math.min(x0,d[0]);y0=Math.min(y0,d[1]);x1=Math.max(x1,d[0]+d[2]);y1=Math.max(y1,d[1]+d[3])});
+  const r=box.getBoundingClientRect(),asp=(r.width&&r.height)?r.width/r.height:1.4;
+  let w=Math.max(x1-x0,BASE[2]*0.2)*1.5,h=Math.max(y1-y0,BASE[3]*0.2)*1.5;
+  if(w/h<asp)w=h*asp;else h=w/asp;
+  setVb([(x0+x1)/2-w/2,(y0+y1)/2-h/2,w,h]);
+}
+const zc=document.getElementById('zones');
+ZONES.forEach(z=>{
+  const b=document.createElement('button');b.className='zbtn'+(z.id==='all'?' active':'');b.textContent=z.label;
+  b.onclick=()=>{zc.querySelectorAll('.zbtn').forEach(x=>x.classList.remove('active'));b.classList.add('active');setVb(z.vb||BASE)};
+  zc.appendChild(b);
+});
+if(DESKS.length){
+  const fb=document.createElement('button');fb.className='zbtn focus';fb.textContent='対象席へ';
+  fb.onclick=()=>{zc.querySelectorAll('.zbtn').forEach(x=>x.classList.remove('active'));focusDesks()};
+  zc.appendChild(fb);
+}
+function zoom(f,cx,cy){
+  const r=box.getBoundingClientRect();
+  const px=cx??(r.left+r.width/2),py=cy??(r.top+r.height/2);
+  const sc=Math.min(r.width/vb[2],r.height/vb[3])||1;
+  const ox=r.left+(r.width-vb[2]*sc)/2,oy=r.top+(r.height-vb[3]*sc)/2;
+  const sx=vb[0]+(px-ox)/sc,sy=vb[1]+(py-oy)/sc;
+  const nw=vb[2]/f,nh=vb[3]/f;
+  setVb([sx-((sx-vb[0])/vb[2])*nw,sy-((sy-vb[1])/vb[3])*nh,nw,nh]);
+}
+document.getElementById('zin').onclick=()=>zoom(1.45);
+document.getElementById('zout').onclick=()=>zoom(1/1.45);
+document.getElementById('zrst').onclick=()=>setVb(BASE);
+box.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?1.22:1/1.22,e.clientX,e.clientY)},{passive:false});
+const ptrs=new Map();let drag=null,pinch=null;
+box.addEventListener('pointerdown',e=>{
+  box.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(ptrs.size===1){drag={id:e.pointerId,x:e.clientX,y:e.clientY,vb:[...vb],moved:false,el:e.target};pinch=null}
+  else if(ptrs.size===2){const a=[...ptrs.values()];pinch={d:Math.hypot(a[1].x-a[0].x,a[1].y-a[0].y)||1,vb:[...vb]};drag=null}
+});
+box.addEventListener('pointermove',e=>{
+  if(!ptrs.has(e.pointerId))return;ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(ptrs.size===2&&pinch){
+    const a=[...ptrs.values()],nd=Math.hypot(a[1].x-a[0].x,a[1].y-a[0].y)||1,f=nd/pinch.d;
+    const nw=pinch.vb[2]/f,nh=pinch.vb[3]/f;
+    setVb([pinch.vb[0]+(pinch.vb[2]-nw)/2,pinch.vb[1]+(pinch.vb[3]-nh)/2,nw,nh]);
+  }else if(ptrs.size===1&&drag&&drag.id===e.pointerId){
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if(!drag.moved&&Math.hypot(dx,dy)>7)drag.moved=true;
+    if(drag.moved){
+      const r=box.getBoundingClientRect(),sc=Math.min(r.width/drag.vb[2],r.height/drag.vb[3])||1;
+      setVb([drag.vb[0]-dx/sc,drag.vb[1]-dy/sc,drag.vb[2],drag.vb[3]]);
+    }
+  }
+});
+const end=e=>{
+  const tap=drag&&drag.id===e.pointerId&&!drag.moved&&ptrs.size===1;
+  const el=drag&&drag.el;
+  ptrs.delete(e.pointerId);if(ptrs.size<2)pinch=null;if(ptrs.size===0)drag=null;
+  if(tap&&el){
+    const hit=el.closest&&el.closest('[data-card]');
+    if(hit){const c=document.getElementById(hit.dataset.card);if(c)c.scrollIntoView({behavior:'smooth',block:'start'})}
+  }
+};
+box.addEventListener('pointerup',end);box.addEventListener('pointercancel',end);
+
+// Interactive status persistence in localStorage
+let saved={};try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')}catch{}
+function applySt(ikey,st){
+  const row=document.querySelector('.item[data-ikey="'+ikey+'"]');
+  if(!row)return;
+  row.className='item st-'+st;
+  const btn=row.querySelector('.chk');if(btn)btn.classList.toggle('on',st==='purchased');
+  const sel=row.querySelector('.stsel');if(sel){sel.value=st;sel.className='stsel st-'+st}
+  saved[ikey]=st;try{localStorage.setItem(KEY,JSON.stringify(saved))}catch{}
+  recalc();
+}
+function recalc(){
+  let rem=0,cnt=0;
+  document.querySelectorAll('.item').forEach(r=>{
+    if(r.classList.contains('st-unpurchased')){rem+=Number(r.dataset.price)||0;cnt++}
+  });
+  document.getElementById('rem').textContent='残り ¥'+rem.toLocaleString('ja-JP')+'（'+cnt+'点）';
+}
+Object.entries(saved).forEach(([k,v])=>applySt(k,v));
+recalc();
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-toggle]');
+  if(t){const r=t.closest('.item');applySt(t.dataset.toggle,r.classList.contains('st-purchased')?'unpurchased':'purchased');return}
+  const z=e.target.closest('[data-zoom-src]');
+  if(z){const img=document.getElementById('lbimg');img.classList.remove('zoomed');img.src=z.dataset.zoomSrc;document.getElementById('lbcap').textContent=z.dataset.zoomLabel;document.getElementById('lb').classList.add('open')}
+});
+document.addEventListener('change',e=>{const s=e.target.closest('[data-sel]');if(s)applySt(s.dataset.sel,s.value)});
+document.getElementById('lbcls').onclick=()=>document.getElementById('lb').classList.remove('open');
+document.getElementById('lbimg').onclick=e=>e.target.classList.toggle('zoomed');
+document.getElementById('lbb').onclick=e=>{if(e.target.id==='lbb')document.getElementById('lb').classList.remove('open')};
+})();
+</script>
+</body>
+</html>`;
+  }
+
+  async function refreshShareModalPreview() {
+    const selGroup = $('sh-group').value;
+    const isCorp = isCorporateMapGroup(selGroup);
+    $('sh-day-field').classList.toggle('hidden', isCorp);
+
+    const sel = getShareSelection();
+    const box = $('sh-preview-box');
+    const urlBadge = $('sh-url-len-badge');
+    const hasEntries = sel.entries.length > 0;
+
+    $('btn-share-html').disabled = !hasEntries;
+    $('btn-share-url').disabled = !hasEntries;
+    $('btn-share-url-preview').disabled = !hasEntries;
+    $('btn-share-partial-json').disabled = !hasEntries;
+
+    if (!hasEntries) {
+      box.classList.add('is-empty');
+      box.textContent = `対象（${sel.isCorp ? sel.selGroup : `${sel.dayLabel}・${sel.selGroup}`}）に該当するデータがありません。`;
+      urlBadge.textContent = '対象なし';
+      return;
+    }
+
+    box.classList.remove('is-empty');
+    box.textContent = `共有対象: ${sel.entries.length}${sel.isCorp ? 'ブース' : 'サークル'} ／ 商品 ${sel.itemCount}点（残り ${yen(sel.remaining)}） ／ 画像 ${sel.menuImgCount}枚`;
+
+    try {
+      const url = await buildCompactShareUrl(sel);
+      urlBadge.textContent = `URL長さ: 約${url.length}文字（画像なし）`;
+    } catch {
+      urlBadge.textContent = '短縮URL対応';
+    }
+  }
+
+  function openShareModal() {
+    // 現在表示中のエリア・日程を初期選択にする
+    const curGroup = state.activeMapGroup || '東1-3';
+    if ($('sh-group').querySelector(`option[value="${curGroup}"]`)) {
+      $('sh-group').value = curGroup;
+    }
+    $('sh-day').value = state.filters.day !== 'all' ? state.filters.day : '1日目';
+    $('sh-only-unpurchased').checked = false;
+    $('modal-share').classList.remove('hidden');
+    refreshShareModalPreview();
+  }
+
+  async function handleShareHtmlFile() {
+    const sel = getShareSelection();
+    if (!sel.entries.length) return;
+    const html = generateStandaloneShareHtml(sel);
+    const filename = `c109-share-${sel.label}.html`;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+
+    // iPhone Safari等のネイティブ共有シート（AirDrop/LINE/Discord等）が使える場合は直接起動
+    try {
+      const file = new File([blob], filename, { type: 'text/html' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: `C109 共有リスト（${sel.label}）`,
+          text: `コミケ C109 買い物リスト（${sel.label}・${sel.entries.length}件）`,
+          files: [file]
+        });
+        showToast('共有用HTMLファイルを送信しました');
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+
+    // PC・非対応ブラウザはファイルダウンロード
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`共有用HTMLファイルを保存しました（${filename}）`);
+  }
+
+  async function handleCopyShareUrl() {
+    const sel = getShareSelection();
+    if (!sel.entries.length) return;
+    const url = await buildCompactShareUrl(sel);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(`短縮共有URL（${url.length}文字）をコピーしました！`);
+    } catch {
+      prompt('以下の短縮共有URLをコピーして共有してください：', url);
+    }
+  }
+
+  function handleExportPartialJSON() {
+    const sel = getShareSelection();
+    if (!sel.entries.length) return;
+    const payload = {
+      version: 2,
+      partial: true,
+      label: sel.label,
+      exportedAt: new Date().toISOString(),
+      circles: sel.isCorp ? [] : sel.entries,
+      corporate: sel.isCorp ? sel.entries : [],
+      maps: {}
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const filename = `c109-share-${sel.label}.json`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`部分共有JSONを書き出しました（${filename}）`);
+  }
+
+  function openSharedViewModal(decoded) {
+    if (!decoded || !decoded.entries) return;
+    $('shared-view-title').textContent = decoded.title || '共有された買い物リスト';
+
+    const { seatMap } = decoded.isCorp
+      ? buildCorpHighlightMap(decoded.entries, decoded.mapGroup)
+      : buildSeatHighlightMap(decoded.entries, decoded.mapGroup);
+    const svgHtml = buildPrintVectorSvg(decoded.mapGroup, seatMap);
+
+    let totalRem = 0;
+    const cardsHtml = decoded.entries.map((e, idx) => {
+      const num = idx + 1;
+      const prio = decoded.isCorp ? getCorpTopPrio(e.items) : (e.prio || 'B');
+      const title = decoded.isCorp ? e.booth : e.name;
+      const loc = decoded.isCorp ? `No.${e.boothNo}` : `${e.day} ${e.hall} ${e.space}`;
+      const href = decoded.isCorp ? safeUrl(e.url) : safeUrl(e.xurl);
+      const itemsHtml = (e.items || []).map((it) => {
+        if (it.status === 'unpurchased') totalRem += Math.max(0, Number(it.price) || 0);
+        const st = STATUS_LABELS[it.status] || '未購入';
+        return `
+          <div class="wish-row status-${esc(it.status || 'unpurchased')}">
+            <span class="wish-prio prio-${esc(it.prio || 'B')}">${esc(it.prio || 'B')}</span>
+            <span class="wish-name">${esc(it.name)}</span>
+            <span class="wish-price">${yen(it.price)}</span>
+            <span class="meta-pill" style="font-size:11px;">${esc(st)}</span>
+          </div>
+        `;
+      }).join('');
+      return `
+        <article class="entry-card prio-border-${esc(prio)}">
+          <div class="entry-badges">
+            <span class="num-pill">#${num}</span>
+            <span class="prio-badge prio-${esc(prio)}">${esc(prio)}</span>
+            <span class="meta-pill space-pill">${esc(loc)}</span>
+          </div>
+          <h3 class="entry-name">${esc(title)}</h3>
+          ${href ? `<div class="entry-links"><a class="ext-link link-x" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${decoded.isCorp ? '🔗 公式 / X ↗' : '𝕏 (Twitter) ↗'}</a></div>` : ''}
+          ${e.memo ? `<div class="entry-memo">${esc(e.memo)}</div>` : ''}
+          <div class="wishlist-box">${itemsHtml || '<div class="muted-small">商品未登録</div>'}</div>
+        </article>
+      `;
+    }).join('');
+
+    $('shared-view-body').innerHTML = `
+      <div class="share-preview-box">
+        ${decoded.entries.length}${decoded.isCorp ? 'ブース' : 'サークル'} ／ 未購入合計: ${yen(totalRem)}
+      </div>
+      ${svgHtml ? `<div class="shared-view-map-box">${svgHtml}</div>` : ''}
+      <div class="card-list">${cardsHtml}</div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" id="btn-shared-close-footer">閉じる</button>
+        <button type="button" class="btn-primary" id="btn-shared-import">自分のアプリに追加（マージ）</button>
+      </div>
+    `;
+
+    const closeFn = () => {
+      $('modal-shared-view').classList.add('hidden');
+      if (location.hash.startsWith('#s=') || location.hash.startsWith('#s0=')) {
+        history.replaceState(null, '', location.pathname + location.search);
+      }
+    };
+    $('btn-close-shared-view').onclick = closeFn;
+    $('btn-shared-close-footer').onclick = closeFn;
+    $('btn-shared-import').onclick = async () => {
+      if (!confirm(`この共有リスト（${decoded.entries.length}件）を自分のアプリに追加しますか？\n※既存データは消えません。`)) return;
+      await mergeImportedData(
+        decoded.isCorp ? [] : decoded.entries,
+        decoded.isCorp ? decoded.entries : []
+      );
+      closeFn();
+      showToast(`共有リスト（${decoded.entries.length}件）をアプリに追加しました！`);
+    };
+
+    $('modal-shared-view').classList.remove('hidden');
+  }
+
+  async function checkIncomingShareHash() {
+    if (!location.hash.startsWith('#s=') && !location.hash.startsWith('#s0=')) return;
+    try {
+      const decoded = await decodeCompactShareHash(location.hash);
+      if (decoded && decoded.entries && decoded.entries.length) {
+        openSharedViewModal(decoded);
+      }
+    } catch (err) {
+      console.error('Share hash decode error:', err);
+      showToast('共有URLの読み込みに失敗しました');
     }
   }
 
@@ -2852,8 +3625,25 @@
       renderChecklistTab();
     });
 
-    // PDF出力
+    // PDF出力・共有モーダル
     $('btn-print-pdf').addEventListener('click', handlePrintPDF);
+    $('btn-open-share').addEventListener('click', openShareModal);
+    $('sh-group').addEventListener('change', refreshShareModalPreview);
+    $('sh-day').addEventListener('change', refreshShareModalPreview);
+    $('sh-only-unpurchased').addEventListener('change', refreshShareModalPreview);
+    $('btn-share-html').addEventListener('click', handleShareHtmlFile);
+    $('btn-share-url').addEventListener('click', handleCopyShareUrl);
+    $('btn-share-url-preview').addEventListener('click', async () => {
+      const sel = getShareSelection();
+      if (!sel.entries.length) return;
+      const url = await buildCompactShareUrl(sel);
+      const hash = url.slice(url.indexOf('#'));
+      const decoded = await decodeCompactShareHash(hash);
+      $('modal-share').classList.add('hidden');
+      if (decoded) openSharedViewModal(decoded);
+    });
+    $('btn-share-partial-json').addEventListener('click', handleExportPartialJSON);
+    window.addEventListener('hashchange', checkIncomingShareHash);
 
     // サークル絞り込み・並び替え
     const bindFilter = (id, key) => {
@@ -3396,6 +4186,7 @@
       showToast('データ読み込みエラー（プライベートブラウズでは保存できない場合があります）', 4000);
     }
     renderAll();
+    checkIncomingShareHash();
   }
 
   document.addEventListener('DOMContentLoaded', init);
