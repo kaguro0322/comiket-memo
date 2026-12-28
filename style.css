@@ -2450,4 +2450,145 @@ button, input, select, textarea {
     text-decoration: line-through;
     color: #64748b;
   }
+
+  /* ===== 共有用PDF（お品書き画像＋Xリンク＋チェック欄付きカード） ===== */
+  .print-share-map-page {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .print-share-card {
+    border: 1px solid #cbd5e1;
+    border-left: 5px solid #475569;
+    border-radius: 7px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    page-break-inside: avoid;
+    break-inside: avoid;
+    background: #ffffff !important;
+  }
+
+  .print-share-card.prio-S { border-left-color: #dc2626 !important; }
+  .print-share-card.prio-A { border-left-color: #ea580c !important; }
+  .print-share-card.prio-B { border-left-color: #059669 !important; }
+  .print-share-card.prio-C { border-left-color: #475569 !important; }
+
+  .print-share-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .print-share-space {
+    background: #dbeafe !important;
+    color: #1e3a8a !important;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+  }
+
+  .print-share-title {
+    font-size: 13px;
+    font-weight: 900;
+  }
+
+  .print-share-author {
+    font-size: 10px;
+    color: #475569;
+  }
+
+  .print-share-links {
+    margin: 3px 0 5px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 10px;
+  }
+
+  .print-share-link {
+    color: #1d4ed8 !important;
+    text-decoration: underline;
+    font-weight: 700;
+    word-break: break-all;
+  }
+
+  .print-share-memo {
+    background: #fffbeb !important;
+    border: 1px solid #fde68a;
+    color: #78350f !important;
+    padding: 4px 7px;
+    border-radius: 4px;
+    font-size: 10px;
+    margin-bottom: 6px;
+    white-space: pre-wrap;
+  }
+
+  .print-share-top-grid {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+
+  .print-share-cut {
+    width: 24mm;
+    max-height: 34mm;
+    object-fit: cover;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+
+  .print-share-items {
+    flex: 1;
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10.5px;
+    margin-bottom: 6px;
+  }
+
+  .print-share-items td {
+    border-bottom: 1px dotted #cbd5e1;
+    padding: 3px 4px;
+    vertical-align: middle;
+  }
+
+  .print-share-items tr:last-child td {
+    border-bottom: none;
+  }
+
+  .print-chk-box {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    border: 1.4px solid #334155;
+    border-radius: 2px;
+    text-align: center;
+    line-height: 9px;
+    font-size: 9px;
+    font-weight: 900;
+  }
+
+  .print-share-menus {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .print-share-menus.single-menu {
+    grid-template-columns: 1fr;
+  }
+
+  .print-share-menu-img {
+    width: 100%;
+    max-height: 115mm;
+    object-fit: contain;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    background: #f8fafc !important;
+    display: block;
+  }
 }
