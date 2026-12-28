@@ -1,15 +1,15 @@
-const CACHE_NAME = 'comiket-memo-v2.5.0';
+const CACHE_NAME = 'comiket-memo-v2.6.0';
 
 const PRECACHE_ASSETS = [
   './',
   './index.html',
-  './style.css?v=2.5.0',
-  './app.js?v=2.5.0',
+  './style.css?v=2.6.0',
+  './app.js?v=2.6.0',
   './manifest.json',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
-  './maps/c109-mapdata.js?v=2.5.0'
+  './maps/c109-mapdata.js?v=2.6.0'
 ];
 
 self.addEventListener('install', (event) => {
