@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.4.0">
+  <link rel="stylesheet" href="./style.css?v=2.5.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.4</span>
+          <span class="brand-badge">C109 v2.5</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -30,13 +30,23 @@
         </div>
       </div>
       <div class="header-actions">
+        <button id="btn-open-share" type="button" class="btn-print" title="日程・ホール単位でリストを共有">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="18" cy="5" r="3"></circle>
+            <circle cx="6" cy="12" r="3"></circle>
+            <circle cx="18" cy="19" r="3"></circle>
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+          </svg>
+          <span>共有</span>
+        </button>
         <button id="btn-print-pdf" type="button" class="btn-print" title="現在の絞り込み条件でPDF出力 / 印刷">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="6 9 6 2 18 2 18 9"></polyline>
             <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
             <rect x="6" y="14" width="12" height="8"></rect>
           </svg>
-          <span>PDF / 印刷</span>
+          <span>PDF</span>
         </button>
       </div>
     </header>
@@ -626,6 +636,102 @@
     </div>
   </div>
 
+  <!-- ==================== 共有作成モーダル ==================== -->
+  <div id="modal-share" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-share-title">
+    <div class="modal-sheet modal-sheet-compact">
+      <div class="modal-header">
+        <h2 id="modal-share-title">リストを共有する</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-share" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="section-desc">「1日目の東1〜3」など日程・ホール単位で、<strong>マップ位置・お品書き画像・買うものリスト・Xリンク</strong>をまとめて共有できます。</p>
+
+        <div class="form-row-2">
+          <label class="field">
+            <span>共有エリア（ホール単位）</span>
+            <select id="sh-group">
+              <optgroup label="サークル（ホール一括）">
+                <option value="東1-3">東1〜3ホール</option>
+                <option value="東7">東7ホール</option>
+                <option value="西1-2">西1〜2ホール</option>
+                <option value="南1-2">南1〜2ホール</option>
+              </optgroup>
+              <optgroup label="サークル（個別ホール）">
+                <option value="東1">東1のみ</option>
+                <option value="東2">東2のみ</option>
+                <option value="東3">東3のみ</option>
+                <option value="西1">西1のみ</option>
+                <option value="西2">西2のみ</option>
+                <option value="南1">南1のみ</option>
+                <option value="南2">南2のみ</option>
+              </optgroup>
+              <optgroup label="企業ブース">
+                <option value="企業 西3-4">企業 西3・4ホール</option>
+                <option value="企業 南3-4">企業 南3・4ホール</option>
+              </optgroup>
+            </select>
+          </label>
+          <label class="field" id="sh-day-field">
+            <span>参加日</span>
+            <select id="sh-day">
+              <option value="1日目">1日目 (12/29 火)</option>
+              <option value="2日目">2日目 (12/30 水)</option>
+              <option value="3日目">3日目 (12/31 木)</option>
+              <option value="all">全日程</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="cl-hide-done-toggle" style="align-self:flex-start;">
+          <input type="checkbox" id="sh-only-unpurchased">
+          <span>未購入の商品だけを含める</span>
+        </label>
+
+        <div id="sh-preview-box" class="share-preview-box"></div>
+
+        <div class="share-method-card share-method-primary">
+          <div class="share-method-head">
+            <strong>① 共有用HTMLファイルを作成（おすすめ・画像込み）</strong>
+            <span class="share-tag">マップ＋お品書き画像＋Xリンク＋チェック可</span>
+          </div>
+          <p class="help-text" style="margin:0 0 8px;">1つのHTMLファイルにすべて収録します。LINE / Discord / AirDrop等で送るだけで、相手はスマホやPCのブラウザでそのまま開けます（オフラインOK・外部サーバー送信なし）。</p>
+          <button type="button" id="btn-share-html" class="btn-primary" style="width:100%;">共有用HTMLファイルを作成・送信</button>
+        </div>
+
+        <div class="share-method-card">
+          <div class="share-method-head">
+            <strong>② 短縮共有URLをコピー（チャット貼り付け用）</strong>
+            <span class="share-tag share-tag-url" id="sh-url-len-badge">マップ＋買うもの＋Xリンク</span>
+          </div>
+          <p class="help-text" style="margin:0 0 8px;">データを圧縮して短いURLにします（チャットが長くなりすぎないよう、<strong>お品書き画像は含みません</strong>。画像込みは①または③をご利用ください）。</p>
+          <div class="share-url-row">
+            <button type="button" id="btn-share-url" class="btn-secondary" style="flex:1;">短縮共有URLをコピー</button>
+            <button type="button" id="btn-share-url-preview" class="btn-text btn-sm">開いて確認</button>
+          </div>
+        </div>
+
+        <div class="share-method-card">
+          <div class="share-method-head">
+            <strong>③ アプリ取り込み用ファイル（.json・画像込み）</strong>
+          </div>
+          <p class="help-text" style="margin:0 0 8px;">このアプリを使っている相手へ「1日目・東1〜3」分だけを画像込みで渡せます（データタブから追加マージ読み込み可能）。</p>
+          <button type="button" id="btn-share-partial-json" class="btn-secondary btn-sm" style="width:100%;">この範囲だけJSON書き出し</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 共有URL受信ビューアモーダル ==================== -->
+  <div id="modal-shared-view" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shared-view-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="shared-view-title">共有された買い物リスト</h2>
+        <button type="button" class="modal-close" id="btn-close-shared-view" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body" id="shared-view-body"></div>
+    </div>
+  </div>
+
   <!-- ==================== マップピン詳細ポップアップ ==================== -->
   <div id="modal-pin-detail" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-sheet modal-sheet-compact">
@@ -658,7 +764,7 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./maps/c109-mapdata.js?v=2.4.0"></script>
-  <script src="./app.js?v=2.4.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.5.0"></script>
+  <script src="./app.js?v=2.5.0"></script>
 </body>
 </html>
