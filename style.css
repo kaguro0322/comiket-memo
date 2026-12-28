@@ -161,6 +161,12 @@ button, input, select, textarea {
   border-radius: 999px;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .btn-print {
   display: inline-flex;
   align-items: center;
@@ -1748,6 +1754,80 @@ button, input, select, textarea {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+/* ==================== Share Modal & Shared URL Viewer ==================== */
+.share-preview-box {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--primary-soft);
+  border: 1px solid #bfdbfe;
+  font-size: 13px;
+  color: #1e3a8a;
+  font-weight: 700;
+}
+
+.share-preview-box.is-empty {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.share-method-card {
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 11px;
+  background: var(--surface-alt);
+}
+
+.share-method-primary {
+  border-color: #93c5fd;
+  background: #f8fbff;
+}
+
+.share-method-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 13.5px;
+}
+
+.share-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.share-tag-url {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.share-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shared-view-map-box {
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: hidden;
+  line-height: 0;
+}
+
+.shared-view-map-box svg {
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+  display: block;
 }
 
 /* ==================== Modals ==================== */
