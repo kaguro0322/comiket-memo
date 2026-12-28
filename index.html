@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.5.0">
+  <link rel="stylesheet" href="./style.css?v=2.6.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.5</span>
+          <span class="brand-badge">C109 v2.6</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -691,11 +691,12 @@
 
         <div class="share-method-card share-method-primary">
           <div class="share-method-head">
-            <strong>① 共有用HTMLファイルを作成（おすすめ・画像込み）</strong>
-            <span class="share-tag">マップ＋お品書き画像＋Xリンク＋チェック可</span>
+            <strong>① 共有用PDFを作成（おすすめ・画像込み）</strong>
+            <span class="share-tag">マップ＋お品書き画像＋買うもの＋Xリンク</span>
           </div>
-          <p class="help-text" style="margin:0 0 8px;">1つのHTMLファイルにすべて収録します。LINE / Discord / AirDrop等で送るだけで、相手はスマホやPCのブラウザでそのまま開けます（オフラインOK・外部サーバー送信なし）。</p>
-          <button type="button" id="btn-share-html" class="btn-primary" style="width:100%;">共有用HTMLファイルを作成・送信</button>
+          <p class="help-text" style="margin:0 0 8px;">LINEやDiscordにそのまま送れば、相手はアプリ不要・ダウンロードなしで画面上ですぐ閲覧できます（PDF内のXリンクもタップ可能）。</p>
+          <button type="button" id="btn-share-pdf" class="btn-primary" style="width:100%;">共有用PDFを作成（印刷 → PDF保存）</button>
+          <p class="help-text" style="margin:6px 0 0;font-size:11.5px;">PC：送信先「PDFに保存」 ／ iPhone：プレビューを2本指で拡大（または共有）→ LINE等へそのまま送信</p>
         </div>
 
         <div class="share-method-card">
@@ -703,19 +704,11 @@
             <strong>② 短縮共有URLをコピー（チャット貼り付け用）</strong>
             <span class="share-tag share-tag-url" id="sh-url-len-badge">マップ＋買うもの＋Xリンク</span>
           </div>
-          <p class="help-text" style="margin:0 0 8px;">データを圧縮して短いURLにします（チャットが長くなりすぎないよう、<strong>お品書き画像は含みません</strong>。画像込みは①または③をご利用ください）。</p>
+          <p class="help-text" style="margin:0 0 8px;">相手がURLを開くだけでブラウザ上にマップ・買うものリスト・Xリンクが表示されます（チャットが長くなりすぎないよう<strong>お品書き画像は含みません</strong>）。</p>
           <div class="share-url-row">
             <button type="button" id="btn-share-url" class="btn-secondary" style="flex:1;">短縮共有URLをコピー</button>
-            <button type="button" id="btn-share-url-preview" class="btn-text btn-sm">開いて確認</button>
+            <button type="button" id="btn-share-url-preview" class="btn-text btn-sm">プレビュー</button>
           </div>
-        </div>
-
-        <div class="share-method-card">
-          <div class="share-method-head">
-            <strong>③ アプリ取り込み用ファイル（.json・画像込み）</strong>
-          </div>
-          <p class="help-text" style="margin:0 0 8px;">このアプリを使っている相手へ「1日目・東1〜3」分だけを画像込みで渡せます（データタブから追加マージ読み込み可能）。</p>
-          <button type="button" id="btn-share-partial-json" class="btn-secondary btn-sm" style="width:100%;">この範囲だけJSON書き出し</button>
         </div>
       </div>
     </div>
@@ -764,7 +757,7 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./maps/c109-mapdata.js?v=2.5.0"></script>
-  <script src="./app.js?v=2.5.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.6.0"></script>
+  <script src="./app.js?v=2.6.0"></script>
 </body>
 </html>
