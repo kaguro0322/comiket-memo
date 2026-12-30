@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.6.0">
+  <link rel="stylesheet" href="./style.css?v=2.7.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.6</span>
+          <span class="brand-badge">C109 v2.7</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -123,6 +123,7 @@
           <div class="toolbar-footer">
             <span id="circles-count" class="count-label">0 件表示</span>
             <div class="toolbar-footer-actions">
+              <button id="btn-open-archive-bar" type="button" class="btn-secondary btn-xs hidden">📦 アーカイブ (0)</button>
               <button id="btn-reset-filters" type="button" class="btn-text">絞り込み解除</button>
               <button id="btn-add-circle" type="button" class="btn-primary btn-sm">＋ サークル追加</button>
             </div>
@@ -328,18 +329,61 @@
           <div id="storage-stats" class="stats-grid"></div>
         </div>
 
+        <div class="panel-card qr-panel-card">
+          <h3 class="panel-title">QRコードでデータ移行・共有（ファイル不要）</h3>
+          <p class="help-text" style="margin:0 0 9px;">移行元でQRコードを表示し、移行先のカメラで読み取るだけでデータを同期・移行できます（データが大きい場合は自動で分割QRになります／画像は含まずテキスト・配置・買うもの・ステータス・Xリンクを移行。受信側に画像が残っていれば保持されます）。</p>
+          <div class="qr-transfer-row">
+            <select id="qr-export-scope" aria-label="QR移行対象">
+              <option value="active">現役データすべて（サークル＋企業）</option>
+              <option value="1日目">1日目のみ（サークル）</option>
+              <option value="2日目">2日目のみ（サークル）</option>
+              <option value="3日目">3日目のみ（サークル）</option>
+              <option value="corporate">企業ブースのみ</option>
+            </select>
+            <button id="btn-qr-show" type="button" class="btn-primary btn-sm">QRを表示（移行元）</button>
+            <button id="btn-qr-scan" type="button" class="btn-secondary btn-sm">📷 QR読取（移行先）</button>
+          </div>
+        </div>
+
         <div class="panel-card">
-          <h3 class="panel-title">PC ⇄ iPhone データ移行（JSON）</h3>
+          <h3 class="panel-title">自動アーカイブ（終了した日程の整理）</h3>
+          <p class="help-text" style="margin:0 0 9px;">該当の参加日（1日目:12/29、2日目:12/30、3日目:12/31）を超えたサークルは自動でアーカイブ化され、<strong>お品書き画像・チェックリスト・サークル名・Xリンクのみ</strong>を保持して動作を軽く保ちます。</p>
+          <div class="archive-controls-row">
+            <label class="cl-hide-done-toggle">
+              <input type="checkbox" id="toggle-auto-archive" checked>
+              <span>日付超過で自動アーカイブ</span>
+            </label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="btn-open-archive-data" type="button" class="btn-secondary btn-sm">📦 アーカイブを見る (<span id="archive-count-inline">0</span>件)</button>
+              <button id="btn-run-archive-now" type="button" class="btn-text btn-sm">過ぎた日程を今すぐ整理</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h3 class="panel-title">PC ⇄ iPhone ファイル移行・軽量化（JSON）</h3>
+          <label class="cl-hide-done-toggle" style="margin-bottom:8px;">
+            <input type="checkbox" id="export-include-archive">
+            <span>書き出しにアーカイブも含める</span>
+          </label>
           <div class="data-actions">
-            <button id="btn-export-json" type="button" class="btn-primary">
-              全データを書き出す（JSON）
-            </button>
+            <div class="data-actions-row">
+              <button id="btn-export-json" type="button" class="btn-primary" style="flex:1;">
+                フルJSON書き出し（画像込み）
+              </button>
+              <button id="btn-export-lite-json" type="button" class="btn-secondary" style="flex:1;">
+                軽量JSON（画像なし・数KB）
+              </button>
+            </div>
             <label class="btn-secondary file-btn-block">
-              JSONファイルから読み込む（復元・移行）
+              JSONファイルから読み込む（復元・マージ）
               <input type="file" id="input-import-json" accept="application/json,.json" hidden>
             </label>
+            <button id="btn-recompress-images" type="button" class="btn-secondary btn-sm">
+              保存済み画像を再圧縮して容量をスリム化
+            </button>
           </div>
-          <p class="help-text">※ iPhoneでは「ファイル」アプリやAirDrop・iCloud Drive経由でJSONを受け取り、上のボタンから選択してください。</p>
+          <p class="help-text">※ JSONが大きすぎる場合は「再圧縮してスリム化」または上の「QRコード移行」「軽量JSON」をご利用ください。</p>
         </div>
 
         <div class="panel-card">
@@ -725,6 +769,69 @@
     </div>
   </div>
 
+  <!-- ==================== QRコード表示モーダル（移行元） ==================== -->
+  <div id="modal-qr-send" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qr-send-title">
+    <div class="modal-sheet modal-sheet-compact">
+      <div class="modal-header">
+        <h2 id="qr-send-title">QRコードで送信（移行元）</h2>
+        <button type="button" class="modal-close" id="btn-close-qr-send" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body" style="align-items:center;text-align:center;">
+        <div id="qr-send-meta" class="share-preview-box" style="width:100%;"></div>
+        <div class="qr-canvas-frame">
+          <canvas id="qr-send-canvas" width="320" height="320"></canvas>
+        </div>
+        <div id="qr-multi-controls" class="qr-multi-controls hidden">
+          <button type="button" id="btn-qr-prev" class="btn-secondary btn-sm">◀ 前へ</button>
+          <span id="qr-page-label" class="qr-page-label">1 / 1</span>
+          <button type="button" id="btn-qr-next" class="btn-secondary btn-sm">次へ ▶</button>
+          <button type="button" id="btn-qr-autoplay" class="btn-primary btn-xs">自動切替: ON</button>
+        </div>
+        <p class="help-text" style="margin:0;">移行先の端末で「データ」タブ →「📷 QR読取（移行先）」を開き、このQRコードをカメラで読み取ってください（複数枚の場合は自動で順番に読み込みます）。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== QRコード読み取りモーダル（移行先） ==================== -->
+  <div id="modal-qr-scan" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qr-scan-title">
+    <div class="modal-sheet modal-sheet-compact">
+      <div class="modal-header">
+        <h2 id="qr-scan-title">QRコードを読み取る（移行先）</h2>
+        <button type="button" class="modal-close" id="btn-close-qr-scan" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="qr-video-wrap">
+          <video id="qr-scan-video" playsinline muted autoplay></video>
+          <div class="qr-scan-reticle" aria-hidden="true"></div>
+        </div>
+        <canvas id="qr-scan-canvas" class="hidden"></canvas>
+        <div id="qr-scan-status" class="share-preview-box">カメラを起動中... 移行元のQRコードを枠内に映してください。</div>
+        <div id="qr-scan-chunks" class="qr-chunk-pills hidden"></div>
+        <p class="help-text" style="margin:0;">※ 複数枚のQRコードはどの順番で読み取っても自動で結合されます。カメラ許可が出た場合は「許可」を押してください。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== アーカイブ閲覧モーダル ==================== -->
+  <div id="modal-archive" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="archive-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="archive-modal-title">📦 終了日程アーカイブ</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-archive" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="section-desc">日程が過ぎたサークルの「サークル名・Xリンク・お品書き画像・チェックリスト」のみを軽量保持しています。</p>
+        <div class="seg-group" id="archive-day-seg" role="tablist">
+          <button type="button" class="seg-btn active" data-day="all">すべて</button>
+          <button type="button" class="seg-btn" data-day="1日目">1日目</button>
+          <button type="button" class="seg-btn" data-day="2日目">2日目</button>
+          <button type="button" class="seg-btn" data-day="3日目">3日目</button>
+        </div>
+        <div id="archive-list" class="card-list"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== マップピン詳細ポップアップ ==================== -->
   <div id="modal-pin-detail" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-sheet modal-sheet-compact">
@@ -757,7 +864,9 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./maps/c109-mapdata.js?v=2.6.0"></script>
-  <script src="./app.js?v=2.6.0"></script>
+  <script src="./libs/qrcode.min.js?v=2.7.0"></script>
+  <script src="./libs/jsQR.min.js?v=2.7.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.7.0"></script>
+  <script src="./app.js?v=2.7.0"></script>
 </body>
 </html>
