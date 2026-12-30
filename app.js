@@ -3176,11 +3176,13 @@
   }
 
   async function mergeImportedData(circlesToAdd, corpsToAdd, { preserveExistingImages = true } = {}) {
+    const circleSig = (c) =>
+      `${isErrandEntry(c) ? `E:${String(c.requester || '').trim()}` : 'M'}|${c.day}|${c.hall}|${normalizeHalfWidth(c.space)}|${c.name}`;
     const existingById = new Map(state.circles.map((c) => [c.id, c]));
-    const existingBySig = new Map(state.circles.map((c) => [`${c.day}|${c.hall}|${normalizeHalfWidth(c.space)}|${c.name}`, c]));
+    const existingBySig = new Map(state.circles.map((c) => [circleSig(c), c]));
 
     for (const rawC of circlesToAdd || []) {
-      const sig = `${rawC.day}|${rawC.hall}|${normalizeHalfWidth(rawC.space)}|${rawC.name}`;
+      const sig = circleSig(rawC);
       const match = existingById.get(rawC.id) || existingBySig.get(sig);
       const c = { ...rawC, id: (match && match.id) || rawC.id || newId('c') };
       if (preserveExistingImages && match) {
@@ -3197,10 +3199,12 @@
       await dbPut('circles', c);
     }
 
+    const corpSig = (cp) =>
+      `${isErrandEntry(cp) ? `E:${String(cp.requester || '').trim()}` : 'M'}|${extractCorpBoothKey(cp.boothNo)}|${cp.booth}`;
     const corpById = new Map(state.corporate.map((cp) => [cp.id, cp]));
-    const corpByNo = new Map(state.corporate.map((cp) => [`${extractCorpBoothKey(cp.boothNo)}|${cp.booth}`, cp]));
+    const corpByNo = new Map(state.corporate.map((cp) => [corpSig(cp), cp]));
     for (const rawCp of corpsToAdd || []) {
-      const sig = `${extractCorpBoothKey(rawCp.boothNo)}|${rawCp.booth}`;
+      const sig = corpSig(rawCp);
       const match = corpById.get(rawCp.id) || corpByNo.get(sig);
       const cp = { ...rawCp, id: (match && match.id) || rawCp.id || newId('cp') };
       if (preserveExistingImages && match) {
