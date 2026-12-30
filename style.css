@@ -403,6 +403,48 @@ button, input, select, textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding-bottom: 68px;
+}
+
+/* ==================== Floating Add Button (FAB) ==================== */
+.fab-add {
+  position: fixed;
+  right: 16px;
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + 14px);
+  z-index: 120;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 18px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 800;
+  box-shadow: 0 6px 20px rgba(29, 78, 216, 0.42), 0 2px 6px rgba(15, 23, 42, 0.2);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.fab-add:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(29, 78, 216, 0.5), 0 3px 8px rgba(15, 23, 42, 0.22);
+}
+
+.fab-add:active {
+  transform: scale(0.96);
+}
+
+.fab-add.is-corp {
+  background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+  box-shadow: 0 6px 20px rgba(79, 70, 229, 0.42), 0 2px 6px rgba(15, 23, 42, 0.2);
+}
+
+.fab-plus {
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 900;
 }
 
 .empty-card {
@@ -2452,13 +2494,18 @@ button, input, select, textarea {
 }
 
 .modal-footer {
+  position: sticky;
+  bottom: -18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  padding-top: 10px;
+  padding: 10px 0 4px;
   border-top: 1px solid var(--border);
   margin-top: 4px;
+  background: var(--surface);
+  z-index: 5;
 }
 
 .modal-footer-right {
