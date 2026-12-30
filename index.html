@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.8.0">
+  <link rel="stylesheet" href="./style.css?v=2.9.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.8</span>
+          <span class="brand-badge">C109 v2.9</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -420,6 +420,12 @@
       </section>
     </main>
 
+    <!-- スクロール中でも常に押せる固定「追加」フローティングボタン -->
+    <button id="fab-add" type="button" class="fab-add" aria-label="サークルを追加">
+      <span class="fab-plus">＋</span>
+      <span id="fab-add-label">サークル追加</span>
+    </button>
+
     <!-- 固定下部ナビゲーションバー（片手操作向け） -->
     <nav class="bottom-nav" aria-label="メインナビゲーション">
       <button type="button" class="nav-btn active" data-tab="circles">
@@ -616,8 +622,9 @@
         <div class="modal-footer">
           <button type="button" id="btn-delete-circle" class="btn-danger hidden">削除</button>
           <div class="modal-footer-right">
-            <button type="button" class="btn-secondary" data-close-modal="modal-circle">キャンセル</button>
-            <button type="submit" class="btn-primary">保存する</button>
+            <button type="button" class="btn-secondary btn-sm" data-close-modal="modal-circle">閉じる</button>
+            <button type="button" id="btn-save-and-continue" class="btn-secondary btn-sm">保存して続けて追加</button>
+            <button type="submit" class="btn-primary btn-sm">保存する</button>
           </div>
         </div>
       </form>
@@ -871,9 +878,9 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./libs/qrcode.min.js?v=2.8.0"></script>
-  <script src="./libs/jsQR.min.js?v=2.8.0"></script>
-  <script src="./maps/c109-mapdata.js?v=2.8.0"></script>
-  <script src="./app.js?v=2.8.0"></script>
+  <script src="./libs/qrcode.min.js?v=2.9.0"></script>
+  <script src="./libs/jsQR.min.js?v=2.9.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.9.0"></script>
+  <script src="./app.js?v=2.9.0"></script>
 </body>
 </html>
