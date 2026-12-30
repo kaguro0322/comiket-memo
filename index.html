@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.7.0">
+  <link rel="stylesheet" href="./style.css?v=2.8.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.7</span>
+          <span class="brand-badge">C109 v2.8</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -239,17 +239,11 @@
             <button type="button" class="day-pill" data-day="2日目">2日目<small>12/30</small></button>
             <button type="button" class="day-pill" data-day="3日目">3日目<small>12/31</small></button>
           </div>
-          <div class="map-subbar">
+          <div class="map-subbar map-subbar-compact">
             <div class="map-zone-chips" id="map-zone-chips" aria-label="ホール区間ジャンプ"></div>
             <div class="map-action-group">
-              <div class="zoom-controls" aria-label="拡大縮小">
-                <button type="button" id="btn-map-zoom-out" class="btn-icon" title="縮小">－</button>
-                <span id="map-zoom-label" class="zoom-label">100%</span>
-                <button type="button" id="btn-map-zoom-in" class="btn-icon" title="拡大">＋</button>
-                <button type="button" id="btn-map-zoom-reset" class="btn-icon" title="全体表示">↺</button>
-              </div>
               <label class="btn-secondary btn-xs file-btn" title="独自マップ画像に差し替える">
-                画像差替
+                🖼 画像差替
                 <input type="file" id="input-map-upload" accept="image/*" hidden>
               </label>
               <button type="button" id="btn-map-reset-default" class="btn-text btn-xs hidden" title="標準データマップに戻す">データ表示に戻す</button>
@@ -261,7 +255,7 @@
             <span class="legend-item"><i class="seat-swatch prio-A"></i>A</span>
             <span class="legend-item"><i class="seat-swatch prio-B"></i>B</span>
             <span class="legend-item"><i class="seat-swatch prio-C"></i>C</span>
-            <span class="legend-hint" id="map-pin-count">0 席色塗り中</span>
+            <span class="legend-hint" id="map-pin-count">0 席色塗り中（タップでお品書き＆買うもの表示）</span>
           </div>
         </div>
 
@@ -279,9 +273,22 @@
             <p>このエリアには配置図データがありません。</p>
             <p class="muted-small">右上の「画像差替」から配置図画像を登録できます。</p>
           </div>
-          <!-- 空席タップ時のクイック案内バー -->
+
+          <!-- マップ上フローティング拡大縮小・フォーカスボタン -->
+          <div class="map-floating-controls" aria-label="マップ操作">
+            <button type="button" id="btn-map-zoom-in" class="map-fab" title="拡大">＋</button>
+            <span id="map-zoom-label" class="map-fab-zoom">100%</span>
+            <button type="button" id="btn-map-zoom-out" class="map-fab" title="縮小">－</button>
+            <button type="button" id="btn-map-zoom-reset" class="map-fab" title="全体表示">↺</button>
+            <button type="button" id="btn-map-focus-mine" class="map-fab map-fab-focus" title="色塗り席へフォーカス">◎</button>
+          </div>
+
+          <!-- 席タップ／フォーカス時のクイック案内バー -->
           <div id="map-desk-bar" class="map-desk-bar hidden">
-            <span id="map-desk-bar-label" class="map-desk-bar-label"></span>
+            <div class="map-desk-bar-info">
+              <span id="map-desk-bar-label" class="map-desk-bar-label"></span>
+              <span id="map-desk-bar-sub" class="map-desk-bar-sub"></span>
+            </div>
             <div class="map-desk-bar-actions">
               <button type="button" id="btn-desk-add-circle" class="btn-primary btn-xs">＋ この席に追加</button>
               <button type="button" id="btn-desk-bar-close" class="btn-icon btn-xs" aria-label="閉じる">✕</button>
@@ -832,9 +839,9 @@
     </div>
   </div>
 
-  <!-- ==================== マップピン詳細ポップアップ ==================== -->
+  <!-- ==================== マップ席詳細ポップアップ（お品書き＆買うもの表示） ==================== -->
   <div id="modal-pin-detail" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-sheet modal-sheet-compact">
+    <div class="modal-sheet modal-sheet-detail">
       <div class="modal-header">
         <h2 id="pin-detail-title">サークル詳細</h2>
         <button type="button" class="modal-close" data-close-modal="modal-pin-detail" aria-label="閉じる">✕</button>
@@ -864,9 +871,9 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./libs/qrcode.min.js?v=2.7.0"></script>
-  <script src="./libs/jsQR.min.js?v=2.7.0"></script>
-  <script src="./maps/c109-mapdata.js?v=2.7.0"></script>
-  <script src="./app.js?v=2.7.0"></script>
+  <script src="./libs/qrcode.min.js?v=2.8.0"></script>
+  <script src="./libs/jsQR.min.js?v=2.8.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.8.0"></script>
+  <script src="./app.js?v=2.8.0"></script>
 </body>
 </html>
