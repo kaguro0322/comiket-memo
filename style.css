@@ -337,7 +337,85 @@ button, input, select, textarea {
 }
 
 .filter-grid-corp {
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.owner-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.seg-btn-errand.active {
+  background: #9333ea;
+  color: #ffffff;
+}
+
+.requester-select {
+  padding: 5px 9px;
+  border: 1px solid #d8b4fe;
+  border-radius: 8px;
+  background: #faf5ff;
+  color: #6b21a8;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.errand-summary-banner {
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #faf5ff;
+  border: 1px solid #d8b4fe;
+  color: #581c87;
+  font-size: 12.5px;
+  font-weight: 700;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+
+.errand-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f3e8ff;
+  border: 1px solid #c084fc;
+  color: #6b21a8;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.entry-card.is-errand-card {
+  background: linear-gradient(180deg, #fdfaff 0%, #ffffff 36%);
+  border-color: #d8b4fe;
+  border-left-color: #9333ea;
+}
+
+.errand-field-box {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: #faf5ff;
+  border: 1px solid #e9d5ff;
+}
+
+.errand-toggle-label {
+  border-color: #d8b4fe;
+  background: #ffffff;
+  color: #6b21a8;
+}
+
+.errand-budget-card {
+  border-color: #d8b4fe;
+  background: linear-gradient(180deg, #fdfaff 0%, #ffffff 100%);
 }
 
 .filter-sort {
@@ -897,6 +975,16 @@ button, input, select, textarea {
   gap: 6px;
 }
 
+.checklist-filter-row-4 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+@media (min-width: 540px) {
+  .checklist-filter-row-4 {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
 .checklist-filter-row select {
   width: 100%;
   padding: 6px 7px;
@@ -1303,6 +1391,50 @@ button, input, select, textarea {
 .seat-swatch.prio-A { background: var(--prio-A); }
 .seat-swatch.prio-B { background: var(--prio-B); }
 .seat-swatch.prio-C { background: var(--prio-C); }
+.seat-swatch.swatch-errand {
+  background: repeating-linear-gradient(
+    -45deg,
+    #9333ea,
+    #9333ea 3px,
+    #e9d5ff 3px,
+    #e9d5ff 5px
+  );
+  border-color: #581c87;
+}
+
+.legend-errand {
+  color: #7e22ce;
+}
+
+.map-owner-pills {
+  display: inline-flex;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  padding: 1px;
+  gap: 1px;
+}
+
+.owner-mini-pill {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.owner-mini-pill.active {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+.owner-mini-pill.owner-mini-errand.active {
+  background: #9333ea;
+  color: #ffffff;
+}
 
 .map-viewport.image-mode {
   overflow: auto;
@@ -1363,6 +1495,15 @@ button, input, select, textarea {
 .cm-svg .cm-desk.seat-prio-A { fill: #f97316; stroke: #9a3412; stroke-width: 4; }
 .cm-svg .cm-desk.seat-prio-B { fill: #10b981; stroke: #065f46; stroke-width: 4; }
 .cm-svg .cm-desk.seat-prio-C { fill: #64748b; stroke: #1e293b; stroke-width: 4; }
+.cm-svg .cm-desk.seat-errand {
+  fill: url(#cm-errand-pat);
+  stroke: #581c87;
+  stroke-width: 5;
+}
+.cm-svg .cm-desk.seat-mixed {
+  stroke: #9333ea;
+  stroke-width: 6;
+}
 .cm-svg .cm-desk.seat-done {
   fill-opacity: 0.42;
   stroke-dasharray: 6 4;
@@ -1382,6 +1523,16 @@ button, input, select, textarea {
 .cm-svg .cm-seat-halo.prio-A { stroke: #f97316; }
 .cm-svg .cm-seat-halo.prio-B { stroke: #10b981; }
 .cm-svg .cm-seat-halo.prio-C { stroke: #64748b; }
+.cm-svg .cm-seat-halo.is-errand {
+  stroke: #9333ea;
+  stroke-width: 13;
+  stroke-dasharray: 16 9;
+  stroke-opacity: 0.85;
+}
+.cm-svg .cm-seat-label.is-errand {
+  stroke: #581c87;
+  fill: #fef08a;
+}
 .cm-svg .cm-seat-halo.seat-done { stroke-opacity: 0.2; }
 .cm-svg .cm-seat-halo.is-focused {
   stroke: #2563eb;
@@ -1507,6 +1658,13 @@ button, input, select, textarea {
 .seat-jump-chip.prio-A .chip-num { background: var(--prio-A); }
 .seat-jump-chip.prio-B .chip-num { background: var(--prio-B); }
 .seat-jump-chip.prio-C .chip-num { background: var(--prio-C); }
+.seat-jump-chip.is-errand {
+  border-color: #c084fc;
+  background: #faf5ff;
+}
+.seat-jump-chip.is-errand .chip-num {
+  background: #9333ea;
+}
 .seat-jump-chip.all-done { opacity: 0.6; text-decoration: line-through; }
 
 .map-stage {

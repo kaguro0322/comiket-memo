@@ -81,6 +81,8 @@
     selectedEmptyDesk: null, // { group, block, num, hall }
     imgMapZoom: 1,
     filters: {
+      owner: 'all', // 'all' | 'mine' | 'errand'
+      requester: 'all',
       day: 'all',
       hall: 'all',
       prio: 'all',
@@ -88,10 +90,12 @@
       sort: 'space'
     },
     corpFilters: {
+      owner: 'all',
       status: 'all',
       sort: 'boothNo'
     },
     checklistFilters: {
+      owner: 'all',
       source: 'all',
       day: 'all',
       hall: 'all',
@@ -308,6 +312,44 @@
     const s = String(name || '').replace(/株式会社/g, '').trim();
     if (s.length <= maxChars) return s;
     return s.slice(0, Math.max(2, maxChars - 1)) + '…';
+  }
+
+  function isErrandEntry(entry) {
+    return Boolean(entry && (entry.isErrand || (entry.requester && String(entry.requester).trim())));
+  }
+
+  function getErrandLabel(entry) {
+    if (!isErrandEntry(entry)) return '';
+    const r = String(entry.requester || '').trim();
+    return r ? `お使い: ${r}` : 'お使い';
+  }
+
+  function getErrandRequesterKey(entry) {
+    const r = String((entry && entry.requester) || '').trim();
+    return r || 'お使い（依頼者未設定）';
+  }
+
+  function populateRequesterDatalist() {
+    const dl = $('requester-datalist');
+    const names = new Set();
+    for (const c of state.circles) {
+      if (isErrandEntry(c) && c.requester && c.requester.trim()) names.add(c.requester.trim());
+    }
+    for (const cp of state.corporate) {
+      if (isErrandEntry(cp) && cp.requester && cp.requester.trim()) names.add(cp.requester.trim());
+    }
+    const sorted = Array.from(names).sort((a, b) => a.localeCompare(b, 'ja'));
+    if (dl) {
+      dl.innerHTML = sorted.map((n) => `<option value="${esc(n)}"></option>`).join('');
+    }
+    const sel = $('filter-requester');
+    if (sel) {
+      const prev = state.filters.requester;
+      sel.innerHTML = '<option value="all">依頼者: 全員</option>' +
+        sorted.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+      if (prev !== 'all' && sorted.includes(prev)) sel.value = prev;
+      else { sel.value = 'all'; state.filters.requester = 'all'; }
+    }
   }
 
   function formatSpaceNum(block, num) {
@@ -703,6 +745,7 @@
 
       const parts = [];
       parts.push(`<svg class="cm-svg" xmlns="${SVG_NS}" viewBox="${vx} ${vy} ${vw} ${vh}" preserveAspectRatio="xMidYMid meet">`);
+      parts.push(`<defs><pattern id="cm-errand-pat" width="18" height="18" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="18" height="18" fill="#9333ea"/><rect width="6" height="18" fill="#e9d5ff" opacity="0.65"/></pattern></defs>`);
       parts.push(`<rect class="cm-bg" x="${vx}" y="${vy}" width="${vw}" height="${vh}"/>`);
 
       if (data.gy && data.gy.length) {
@@ -790,7 +833,7 @@
       for (const k of paintedKeys) {
         const rect = deskRects.get(k);
         if (rect) {
-          rect.classList.remove('seat-prio-S', 'seat-prio-A', 'seat-prio-B', 'seat-prio-C', 'seat-done', 'seat-selected');
+          rect.classList.remove('seat-prio-S', 'seat-prio-A', 'seat-prio-B', 'seat-prio-C', 'seat-errand', 'seat-mixed', 'seat-done', 'seat-selected');
         }
       }
       paintedKeys.clear();
@@ -801,12 +844,17 @@
       const badgeFs = Math.round(baseScale * 0.017);
       const hitPad = Math.round(baseScale * 0.022);
 
-      // Paint registered circle seats
+      // Paint registered circle seats (自分=優先度カラー / お使い=紫ストライプ＋破線枠で一目で区別)
       for (const [key, info] of seatEntriesMap.entries()) {
         const rect = deskRects.get(key);
         if (!rect) continue;
         const prio = info.topPrio || 'B';
-        rect.classList.add(`seat-prio-${prio}`);
+        if (info.onlyErrand) {
+          rect.classList.add('seat-errand');
+        } else {
+          rect.classList.add(`seat-prio-${prio}`);
+          if (info.hasErrand) rect.classList.add('seat-mixed');
+        }
         if (info.allDone) rect.classList.add('seat-done');
         paintedKeys.add(key);
 
@@ -815,18 +863,21 @@
         const cy = y + h / 2;
         const isFocused = focusedKey === key;
 
-        // Visible halo ring so colored seats pop even when viewing the whole hall
-        const haloPad = isFocused ? 14 : 7;
+        // Visible halo ring (お使い席は紫の破線リングで遠目にも一発区別!)
+        const haloPad = isFocused ? 14 : (info.hasErrand ? 10 : 7);
+        const haloCls = info.hasErrand
+          ? `cm-seat-halo is-errand${info.allDone ? ' seat-done' : ''}${isFocused ? ' is-focused' : ''}`
+          : `cm-seat-halo prio-${prio}${info.allDone ? ' seat-done' : ''}${isFocused ? ' is-focused' : ''}`;
         overlayParts.push(
-          `<rect class="cm-seat-halo prio-${prio}${info.allDone ? ' seat-done' : ''}${isFocused ? ' is-focused' : ''}" ` +
+          `<rect class="${haloCls}" ` +
           `x="${(x - haloPad).toFixed(1)}" y="${(y - haloPad).toFixed(1)}" ` +
           `width="${(w + haloPad * 2).toFixed(1)}" height="${(h + haloPad * 2).toFixed(1)}" rx="6"/>`
         );
 
-        // Crisp sequence number right over the colored seat
+        // Crisp sequence number right over the colored seat (お使いは「使N」)
         if (info.label) {
           overlayParts.push(
-            `<text class="cm-seat-label" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${badgeFs}">${esc(info.label)}</text>`
+            `<text class="cm-seat-label${info.onlyErrand ? ' is-errand' : ''}" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${badgeFs}">${esc(info.label)}</text>`
           );
         }
 
@@ -1072,6 +1123,10 @@
   function getFilteredCircles() {
     const f = state.filters;
     const list = state.circles.filter((c) => {
+      const err = isErrandEntry(c);
+      if (f.owner === 'mine' && err) return false;
+      if (f.owner === 'errand' && !err) return false;
+      if (f.owner === 'errand' && f.requester !== 'all' && String(c.requester || '').trim() !== f.requester) return false;
       if (f.day !== 'all' && c.day !== f.day) return false;
       if (f.hall !== 'all') {
         if (GROUP_HALLS[f.hall]) {
@@ -1124,6 +1179,9 @@
   function getFilteredCorporate() {
     const f = state.corpFilters;
     const list = state.corporate.filter((cp) => {
+      const err = isErrandEntry(cp);
+      if (f.owner === 'mine' && err) return false;
+      if (f.owner === 'errand' && !err) return false;
       if (f.status === 'has-unpurchased' && !hasUnpurchased(cp.items)) return false;
       if (f.status === 'completed' && hasUnpurchased(cp.items)) return false;
       return true;
@@ -1150,6 +1208,8 @@
   function getFilterSummaryText() {
     const f = state.filters;
     const parts = [];
+    if (f.owner === 'mine') parts.push('自分用');
+    if (f.owner === 'errand') parts.push(f.requester !== 'all' ? `お使い:${f.requester}` : 'お使いのみ');
     if (f.day !== 'all') parts.push(f.day);
     if (f.hall !== 'all') parts.push(f.hall);
     if (f.prio !== 'all') parts.push(`優先度:${f.prio === 'SA' ? 'S+A' : f.prio}`);
@@ -1188,8 +1248,12 @@
       let topPrio = 'C';
       let anyRemaining = false;
       let anyItems = false;
+      let hasErrand = false;
+      let hasMine = false;
 
       for (const { circle } of info.entries) {
+        if (isErrandEntry(circle)) hasErrand = true;
+        else hasMine = true;
         const r = PRIO_ORDER[circle.prio] ?? 3;
         if (r < bestRank) {
           bestRank = r;
@@ -1201,12 +1265,15 @@
         }
       }
       info.topPrio = topPrio;
+      info.hasErrand = hasErrand;
+      info.onlyErrand = hasErrand && !hasMine;
       info.allDone = anyItems && !anyRemaining;
+      const fmtNum = (e) => (isErrandEntry(e.circle) ? `使${e.num}` : String(e.num));
       info.label = info.entries.length === 1
-        ? String(info.entries[0].num)
+        ? fmtNum(info.entries[0])
         : info.entries.length === 2
-          ? `${info.entries[0].num},${info.entries[1].num}`
-          : `${info.entries[0].num}+`;
+          ? `${fmtNum(info.entries[0])},${fmtNum(info.entries[1])}`
+          : `${fmtNum(info.entries[0])}+`;
     }
 
     return { seatMap: map, unmapped };
@@ -1242,8 +1309,12 @@
       let topPrio = 'B';
       let anyRemaining = false;
       let anyItems = false;
+      let hasErrand = false;
+      let hasMine = false;
 
       for (const { corp } of info.entries) {
+        if (isErrandEntry(corp)) hasErrand = true;
+        else hasMine = true;
         const p = getCorpTopPrio(corp.items);
         const r = PRIO_ORDER[p] ?? 3;
         if (r < bestRank) {
@@ -1256,10 +1327,13 @@
         }
       }
       info.topPrio = topPrio;
+      info.hasErrand = hasErrand;
+      info.onlyErrand = hasErrand && !hasMine;
       info.allDone = anyItems && !anyRemaining;
+      const fmtNum = (e) => (isErrandEntry(e.corp) ? `使${e.num}` : String(e.num));
       info.label = info.entries.length === 1
-        ? String(info.entries[0].num)
-        : `${info.entries[0].num}+`;
+        ? fmtNum(info.entries[0])
+        : `${fmtNum(info.entries[0])}+`;
     }
 
     return { seatMap: map, unmapped };
@@ -1269,10 +1343,14 @@
   function collectAllItems() {
     const all = [];
     for (const c of state.circles) {
-      for (const it of c.items || []) all.push({ ...it, source: 'circle', day: c.day || '未設定' });
+      const err = isErrandEntry(c);
+      const req = err ? getErrandRequesterKey(c) : '';
+      for (const it of c.items || []) all.push({ ...it, source: 'circle', day: c.day || '未設定', isErrand: err, requester: req });
     }
     for (const cp of state.corporate) {
-      for (const it of cp.items || []) all.push({ ...it, source: 'corporate', day: '企業' });
+      const err = isErrandEntry(cp);
+      const req = err ? getErrandRequesterKey(cp) : '';
+      for (const it of cp.items || []) all.push({ ...it, source: 'corporate', day: '企業', isErrand: err, requester: req });
     }
     return all;
   }
@@ -1371,7 +1449,34 @@
 
   /* ==================== レンダリング：サークルタブ ==================== */
   function renderCirclesTab() {
+    populateRequesterDatalist();
+    const mineCnt = state.circles.filter((c) => !isErrandEntry(c)).length;
+    const errCnt = state.circles.length - mineCnt;
+    document.querySelectorAll('#circle-owner-seg .seg-btn').forEach((btn) => {
+      const o = btn.dataset.owner;
+      btn.classList.toggle('active', o === state.filters.owner);
+      if (o === 'all') btn.textContent = `すべて (${state.circles.length})`;
+      if (o === 'mine') btn.textContent = `自分用 (${mineCnt})`;
+      if (o === 'errand') btn.textContent = `🤝 お使い (${errCnt})`;
+    });
+    const reqSel = $('filter-requester');
+    if (reqSel) {
+      reqSel.classList.toggle('hidden', state.filters.owner !== 'errand' || reqSel.options.length <= 1);
+    }
+
     const filtered = getFilteredCircles();
+    const errBanner = $('errand-summary-banner');
+    if (errBanner) {
+      if (state.filters.owner === 'errand' && filtered.length) {
+        const items = filtered.flatMap((c) => c.items || []);
+        const st = calcStatsForItems(items);
+        errBanner.classList.remove('hidden');
+        errBanner.innerHTML = `<span>🤝 お使い集計（表示中 ${filtered.length}件）</span><span>購入済(回収額): <strong>${yen(st.purchased)}</strong></span><span>残り: <strong>${yen(st.remaining)}</strong></span>`;
+      } else {
+        errBanner.classList.add('hidden');
+      }
+    }
+
     $('circles-count').textContent = `${filtered.length} 件表示（全 ${state.circles.length} 件）`;
     const arBtn = $('btn-open-archive-bar');
     if (arBtn) {
@@ -1409,8 +1514,12 @@
           ? `<button type="button" class="meta-pill pin-ok-pill" data-action="jump-map" data-circle-id="${esc(c.id)}" title="マップで確認">🗺 ${esc(c.pin.group)}</button>`
           : `<span class="meta-pill" style="color:#64748b;">席未設定</span>`;
 
+      const errBadge = isErrandEntry(c)
+        ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(c))}</span>`
+        : '';
+
       return `
-        <article class="entry-card prio-border-${esc(c.prio || 'B')}">
+        <article class="entry-card prio-border-${esc(c.prio || 'B')} ${isErrandEntry(c) ? 'is-errand-card' : ''}">
           <div class="entry-top">
             ${c.cut
               ? `<div class="cut-thumb" data-action="open-cut-lightbox" data-circle-id="${esc(c.id)}" title="サークルカットを拡大"><img src="${esc(c.cut)}" alt="サークルカット" loading="lazy"></div>`
@@ -1418,8 +1527,9 @@
             }
             <div class="entry-info">
               <div class="entry-badges">
-                <span class="num-pill" title="マップ連動番号">#${num}</span>
+                <span class="num-pill" title="マップ連動番号">${isErrandEntry(c) ? `使${num}` : `#${num}`}</span>
                 <span class="prio-badge prio-${esc(c.prio || 'B')}">${esc(c.prio || 'B')}</span>
+                ${errBadge}
                 <span class="meta-pill">${esc(c.day || '')}</span>
                 <span class="meta-pill space-pill">${esc(c.hall || '')} ${esc(c.space || '')}</span>
                 ${mapBadge}
@@ -1472,11 +1582,15 @@
       const mapBadge = resolved
         ? `<button type="button" class="meta-pill pin-ok-pill" data-action="jump-corp-map" data-corp-id="${esc(cp.id)}" title="企業マップで位置を見る">🗺 ${esc(resolved.hall)} No.${resolved.num}</button>`
         : '';
+      const errBadge = isErrandEntry(cp)
+        ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(cp))}</span>`
+        : '';
       return `
-        <article class="entry-card corp-card">
+        <article class="entry-card corp-card ${isErrandEntry(cp) ? 'is-errand-card' : ''}">
           <div class="entry-info">
             <div class="entry-badges">
-              <span class="num-pill" title="企業マップ連動番号">#${seqNum}</span>
+              <span class="num-pill" title="企業マップ連動番号">${isErrandEntry(cp) ? `使${seqNum}` : `#${seqNum}`}</span>
+              ${errBadge}
               <span class="meta-pill space-pill">No.${esc(cp.boothNo || '-')}</span>
               ${mapBadge}
             </div>
@@ -1519,6 +1633,9 @@
     if (f.source === 'all' || f.source === 'circle') {
       const circlesSorted = [...state.circles]
         .filter((c) => {
+          const err = isErrandEntry(c);
+          if (f.owner === 'mine' && err) return false;
+          if (f.owner === 'errand' && !err) return false;
           if (f.day !== 'all' && c.day !== f.day) return false;
           if (f.hall !== 'all') {
             if (GROUP_HALLS[f.hall]) {
@@ -1586,6 +1703,7 @@
           <div class="cl-group-card">
             <div class="cl-group-head">
               <span class="prio-badge prio-${esc(c.prio || 'B')}" style="min-width:19px;height:19px;font-size:11px;">${esc(c.prio || 'B')}</span>
+              ${isErrandEntry(c) ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(c))}</span>` : ''}
               <span class="cl-group-space">${esc(c.day)} ${esc(c.hall)} ${esc(c.space)}</span>
               <span class="cl-group-name">${esc(c.name)}</span>
               ${resolved ? `<button type="button" class="cl-group-map-btn" data-action="jump-map" data-circle-id="${esc(c.id)}">マップ</button>` : ''}
@@ -1598,9 +1716,16 @@
 
     // 2. 企業ブース商品
     if (f.source === 'all' || f.source === 'corporate') {
-      const corpSorted = [...state.corporate].sort((a, b) =>
-        String(a.boothNo || '').localeCompare(String(b.boothNo || ''), 'ja', { numeric: true })
-      );
+      const corpSorted = [...state.corporate]
+        .filter((cp) => {
+          const err = isErrandEntry(cp);
+          if (f.owner === 'mine' && err) return false;
+          if (f.owner === 'errand' && !err) return false;
+          return true;
+        })
+        .sort((a, b) =>
+          String(a.boothNo || '').localeCompare(String(b.boothNo || ''), 'ja', { numeric: true })
+        );
 
       for (const cp of corpSorted) {
         const itemsWithIdx = (cp.items || [])
@@ -1651,6 +1776,7 @@
         groupsHtml.push(`
           <div class="cl-group-card">
             <div class="cl-group-head is-corp">
+              ${isErrandEntry(cp) ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(cp))}</span>` : ''}
               <span class="cl-group-space">企業 No.${esc(cp.boothNo)}</span>
               <span class="cl-group-name">${esc(cp.booth)}</span>
               ${resolved ? `<button type="button" class="cl-group-map-btn" data-action="jump-corp-map" data-corp-id="${esc(cp.id)}">マップ</button>` : ''}
@@ -1729,7 +1855,7 @@
     const isCorpMap = isCorporateMapGroup(group);
     resetBtn.classList.toggle('hidden', !(isCustom && hasData));
 
-    // 日程切替バー（サークルマップで表示・企業マップは全日程共通のため非表示）
+    // 日程切替バー＆自分・お使い切替ピル同期
     const dayBar = $('map-day-tabs');
     if (dayBar) {
       dayBar.classList.toggle('hidden', isCorpMap);
@@ -1737,6 +1863,10 @@
         btn.classList.toggle('active', btn.dataset.day === state.filters.day);
       });
     }
+    const activeMapOwner = isCorpMap ? state.corpFilters.owner : state.filters.owner;
+    document.querySelectorAll('#map-owner-pills .owner-mini-pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.owner === activeMapOwner);
+    });
 
     if (isCorpMap) {
       const cf = state.corpFilters.status;
@@ -1817,14 +1947,15 @@
             const prio = getCorpTopPrio(corp.items);
             const done = (corp.items || []).length > 0 && !hasUnpurchased(corp.items);
             const hasMenu = corp.menus && corp.menus.length > 0;
+            const err = isErrandEntry(corp);
             return `
               <button type="button"
-                class="seat-jump-chip prio-${esc(prio)} ${done ? 'all-done' : ''}"
+                class="seat-jump-chip prio-${esc(prio)} ${err ? 'is-errand' : ''} ${done ? 'all-done' : ''}"
                 data-action="focus-seat"
                 data-seat-key="${esc(seatKey)}"
                 data-seq-num="${num}">
-                <span class="chip-num">${num}</span>
-                <span>No.${seatNum} ${esc(corp.booth)}${hasMenu ? ' 🖼' : ''}</span>
+                <span class="chip-num">${err ? `使${num}` : num}</span>
+                <span>${err ? '🤝' : ''}No.${seatNum} ${esc(corp.booth)}${hasMenu ? ' 🖼' : ''}</span>
               </button>
             `;
           }).join('');
@@ -1832,15 +1963,16 @@
           seatStrip.innerHTML = entriesFlat.map(({ circle, num, seatKey, block, seatNum }) => {
             const done = (circle.items || []).length > 0 && !hasUnpurchased(circle.items);
             const hasMenu = circle.menus && circle.menus.length > 0;
+            const err = isErrandEntry(circle);
             return `
               <button type="button"
-                class="seat-jump-chip prio-${esc(circle.prio || 'B')} ${done ? 'all-done' : ''}"
+                class="seat-jump-chip prio-${esc(circle.prio || 'B')} ${err ? 'is-errand' : ''} ${done ? 'all-done' : ''}"
                 data-action="focus-seat"
                 data-seat-key="${esc(seatKey)}"
                 data-circle-id="${esc(circle.id)}"
                 data-seq-num="${num}">
-                <span class="chip-num">${num}</span>
-                <span>${esc(formatSpaceNum(block, seatNum))} ${esc(circle.name)}${hasMenu ? ' 🖼' : ''}</span>
+                <span class="chip-num">${err ? `使${num}` : num}</span>
+                <span>${err ? '🤝' : ''}${esc(formatSpaceNum(block, seatNum))} ${esc(circle.name)}${hasMenu ? ' 🖼' : ''}</span>
               </button>
             `;
           }).join('');
@@ -1946,9 +2078,19 @@
       `;
     }).join('');
 
+    const mineStats = calcStatsForItems(allItems.filter((i) => !i.isErrand));
+    const errandStats = calcStatsForItems(allItems.filter((i) => i.isErrand));
     const circleStats = calcStatsForItems(allItems.filter((i) => i.source === 'circle'));
     const corpStats = calcStatsForItems(allItems.filter((i) => i.source === 'corporate'));
     $('budget-source-breakdown').innerHTML = `
+      <div class="breakdown-row">
+        <span><strong>自分用合計</strong>（残り ${yen(mineStats.remaining)}）</span>
+        <strong>有効 ${yen(mineStats.effectiveTotal)}</strong>
+      </div>
+      <div class="breakdown-row" style="background:#faf5ff;color:#581c87;">
+        <span><strong>🤝 お使い合計</strong>（購入済 ${yen(errandStats.purchased)} / 残り ${yen(errandStats.remaining)}）</span>
+        <strong>有効 ${yen(errandStats.effectiveTotal)}</strong>
+      </div>
       <div class="breakdown-row">
         <span><strong>サークル合計</strong>（残り ${yen(circleStats.remaining)}）</span>
         <strong>有効 ${yen(circleStats.effectiveTotal)}</strong>
@@ -1968,6 +2110,33 @@
         </div>
       `;
     }).join('');
+
+    // 依頼者別 お使い精算サマリー
+    const errandBox = $('budget-errand-breakdown');
+    if (errandBox) {
+      const errandItems = allItems.filter((i) => i.isErrand);
+      if (!errandItems.length) {
+        errandBox.innerHTML = '<div class="muted-small">現在「他の人のお使い」として登録されている商品はありません。</div>';
+      } else {
+        const byReq = new Map();
+        for (const it of errandItems) {
+          const k = it.requester || 'お使い（依頼者未設定）';
+          if (!byReq.has(k)) byReq.set(k, []);
+          byReq.get(k).push(it);
+        }
+        errandBox.innerHTML = Array.from(byReq.entries())
+          .sort((a, b) => a[0].localeCompare(b[0], 'ja'))
+          .map(([reqName, items]) => {
+            const st = calcStatsForItems(items);
+            return `
+              <div class="breakdown-row" style="background:#faf5ff;border:1px solid #e9d5ff;">
+                <span><strong>🤝 ${esc(reqName)}</strong>（残り ${yen(st.remaining)} / 有効 ${yen(st.effectiveTotal)}）</span>
+                <strong style="color:#6b21a8;">回収額 ${yen(st.purchased)}</strong>
+              </div>
+            `;
+          }).join('');
+      }
+    }
   }
 
   /* ==================== レンダリング：データタブ ==================== */
@@ -2248,6 +2417,10 @@
         : '';
     $('c-name').value = target ? target.name : '';
     $('c-author').value = target ? (target.author || '') : '';
+    const defaultErrand = target ? isErrandEntry(target) : (state.filters.owner === 'errand');
+    $('c-is-errand').checked = defaultErrand;
+    $('c-requester').value = target ? (target.requester || '') : (defaultErrand && state.filters.requester !== 'all' ? state.filters.requester : '');
+    $('c-requester-wrap').classList.toggle('hidden', !defaultErrand);
     $('c-xurl').value = target ? (target.xurl || '') : '';
     $('c-melonurl').value = target ? (target.melonurl || '') : '';
     $('c-memo').value = target ? (target.memo || '') : '';
@@ -2329,6 +2502,10 @@
     $('cp-boothNo').value = target ? (target.boothNo || '') : (prefillCorp ? String(prefillCorp.num) : '');
     $('cp-booth').value = target ? (target.booth || '') : (prefillCorp ? prefillCorp.name : '');
     $('cp-url').value = target ? (target.url || '') : '';
+    const defaultCorpErrand = target ? isErrandEntry(target) : (state.corpFilters.owner === 'errand');
+    $('cp-is-errand').checked = defaultCorpErrand;
+    $('cp-requester').value = target ? (target.requester || '') : '';
+    $('cp-requester-wrap').classList.toggle('hidden', !defaultCorpErrand);
     $('cp-memo').value = target ? (target.memo || '') : '';
 
     updateCorpBoothHint($('cp-boothNo').value, false);
@@ -2412,11 +2589,13 @@
       const href = safeUrl(cp.url);
       const resolved = resolveCorpBooth(cp);
       const unpCount = (cp.items || []).filter((it) => it.status === 'unpurchased').length;
+      const errBadge = isErrandEntry(cp) ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(cp))}</span>` : '';
       return `
         <div class="seat-detail-block" style="padding-bottom:10px;margin-bottom:8px;">
           <div class="entry-info">
             <div class="entry-badges">
-              <span class="num-pill">#${num}</span>
+              <span class="num-pill">${isErrandEntry(cp) ? `使${num}` : `#${num}`}</span>
+              ${errBadge}
               <span class="meta-pill space-pill">No.${esc(cp.boothNo)}</span>
               ${resolved ? `<span class="meta-pill">${esc(resolved.hall)}</span>` : ''}
             </div>
@@ -2454,14 +2633,16 @@
       const xHref = safeUrl(c.xurl);
       const melonHref = safeUrl(c.melonurl);
       const unpCount = (c.items || []).filter((it) => it.status === 'unpurchased').length;
+      const errBadge = isErrandEntry(c) ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(c))}</span>` : '';
       return `
         <div class="seat-detail-block" style="padding-bottom:10px;border-bottom:1px solid var(--border);margin-bottom:10px;">
           <div class="entry-top">
             ${c.cut ? `<div class="cut-thumb" data-action="open-cut-lightbox" data-circle-id="${esc(c.id)}" title="サークルカット拡大"><img src="${esc(c.cut)}" alt="サークルカット"></div>` : ''}
             <div class="entry-info">
               <div class="entry-badges">
-                <span class="num-pill">#${num}</span>
+                <span class="num-pill">${isErrandEntry(c) ? `使${num}` : `#${num}`}</span>
                 <span class="prio-badge prio-${esc(c.prio || 'B')}">${esc(c.prio || 'B')}</span>
+                ${errBadge}
                 <span class="meta-pill">${esc(c.day)}</span>
                 <span class="meta-pill space-pill">${esc(c.hall)} ${esc(c.space)}</span>
               </div>
@@ -2586,6 +2767,7 @@
 
     const parts = [];
     parts.push(`<svg class="cm-svg" xmlns="${SVG_NS}" viewBox="${vx} ${vy} ${vw} ${vh}">`);
+    parts.push(`<defs><pattern id="cm-print-errand-pat" width="18" height="18" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="18" height="18" fill="#9333ea"/><rect width="6" height="18" fill="#e9d5ff" opacity="0.65"/></pattern></defs>`);
     parts.push(`<rect x="${data.vb[0]}" y="${data.vb[1]}" width="${data.vb[2]}" height="${data.vb[3]}" fill="#ffffff"/>`);
     if (data.gy && data.gy.length) {
       parts.push('<g fill="#e2e8f0" stroke="#cbd5e1" stroke-width="2">' + data.gy.map((d) => `<path d="${d}"/>`).join('') + '</g>');
@@ -2610,7 +2792,9 @@
       const info = seatMap.get(key);
       if (info) {
         const col = PRIO_COLORS[info.topPrio] || PRIO_COLORS.B;
-        parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${data.isCorporate ? 6 : 0}" fill="${col.fill}" stroke="${col.stroke}" stroke-width="4"/>`);
+        const fill = info.onlyErrand ? 'url(#cm-print-errand-pat)' : col.fill;
+        const stroke = info.hasErrand ? '#581c87' : col.stroke;
+        parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${data.isCorporate ? 6 : 0}" fill="${fill}" stroke="${stroke}" stroke-width="${info.hasErrand ? 5 : 4}"/>`);
       } else if (data.isCorporate) {
         parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="#eef2ff" stroke="#6366f1" stroke-width="2.5"/>`);
         const numFs = Math.max(12, Math.min(w * 0.25, h * 0.34, 26)).toFixed(1);
@@ -2635,8 +2819,10 @@
       const col = PRIO_COLORS[info.topPrio] || PRIO_COLORS.B;
       const cx = x + w / 2;
       const cy = y + h / 2;
-      parts.push(`<rect x="${(x - 10).toFixed(1)}" y="${(y - 10).toFixed(1)}" width="${(w + 20).toFixed(1)}" height="${(h + 20).toFixed(1)}" rx="6" fill="none" stroke="${col.fill}" stroke-width="8" stroke-opacity="0.55"/>`);
-      parts.push(`<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${badgeFs}" font-weight="900" fill="#ffffff" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#0f172a" stroke-width="8" stroke-linejoin="round">${esc(info.label)}</text>`);
+      const haloStroke = info.hasErrand ? '#9333ea' : col.fill;
+      const dashAttr = info.hasErrand ? ' stroke-dasharray="14 8"' : '';
+      parts.push(`<rect x="${(x - 10).toFixed(1)}" y="${(y - 10).toFixed(1)}" width="${(w + 20).toFixed(1)}" height="${(h + 20).toFixed(1)}" rx="6" fill="none" stroke="${haloStroke}" stroke-width="${info.hasErrand ? 10 : 8}"${dashAttr} stroke-opacity="0.7"/>`);
+      parts.push(`<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${badgeFs}" font-weight="900" fill="${info.onlyErrand ? '#fef08a' : '#ffffff'}" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="${info.onlyErrand ? '#581c87' : '#0f172a'}" stroke-width="8" stroke-linejoin="round">${esc(info.label)}</text>`);
     }
     parts.push('</g>');
     parts.push('</svg>');
@@ -3071,7 +3257,9 @@
         Math.max(0, Number(it.price) || 0),
         Math.max(0, PRIO_CODES.indexOf(it.prio || 'B')),
         Math.max(0, STATUS_CODES.indexOf(it.status || 'unpurchased'))
-      ])
+      ]),
+      isErrandEntry(c) ? 1 : 0,
+      c.requester || ''
     ]);
 
     const cpPacked = corps.map((cp) => [
@@ -3085,7 +3273,9 @@
         Math.max(0, Number(it.price) || 0),
         Math.max(0, PRIO_CODES.indexOf(it.prio || 'B')),
         Math.max(0, STATUS_CODES.indexOf(it.status || 'unpurchased'))
-      ])
+      ]),
+      isErrandEntry(cp) ? 1 : 0,
+      cp.requester || ''
     ]);
 
     return {
@@ -3124,7 +3314,9 @@
           price: Number(it[1]) || 0,
           prio: PRIO_CODES[it[2]] || 'B',
           status: STATUS_CODES[it[3]] || 'unpurchased'
-        }))
+        })),
+        isErrand: Boolean(r[11]),
+        requester: r[12] || ''
       };
     });
 
@@ -3140,7 +3332,9 @@
         price: Number(it[1]) || 0,
         prio: PRIO_CODES[it[2]] || 'B',
         status: STATUS_CODES[it[3]] || 'unpurchased'
-      }))
+      })),
+      isErrand: Boolean(r[6]),
+      requester: r[7] || ''
     }));
 
     return { scope: arr[1], circles, corporate };
@@ -4116,7 +4310,24 @@
     });
     window.addEventListener('hashchange', checkIncomingShareHash);
 
-    // サークル絞り込み・並び替え
+    // サークル絞り込み・並び替え・自分/お使い切替
+    $('circle-owner-seg').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      state.filters.owner = btn.dataset.owner;
+      if (state.filters.owner !== 'errand') {
+        state.filters.requester = 'all';
+        $('filter-requester').value = 'all';
+      }
+      renderCirclesTab();
+      renderMapTab();
+    });
+    $('filter-requester').addEventListener('change', (e) => {
+      state.filters.requester = e.target.value;
+      renderCirclesTab();
+      renderMapTab();
+    });
+
     const bindFilter = (id, key) => {
       $(id).addEventListener('change', (e) => {
         state.filters[key] = e.target.value;
@@ -4131,7 +4342,8 @@
     bindFilter('sort-circles', 'sort');
 
     $('btn-reset-filters').addEventListener('click', () => {
-      state.filters = { day: 'all', hall: 'all', prio: 'all', status: 'all', sort: 'space' };
+      state.filters = { owner: 'all', requester: 'all', day: 'all', hall: 'all', prio: 'all', status: 'all', sort: 'space' };
+      $('filter-requester').value = 'all';
       $('filter-day').value = 'all';
       $('filter-hall').value = 'all';
       $('filter-prio').value = 'all';
@@ -4145,6 +4357,11 @@
     $('btn-add-circle').addEventListener('click', () => openCircleModal(null));
 
     // 企業絞り込み・並び替え
+    $('filter-corp-owner').addEventListener('change', (e) => {
+      state.corpFilters.owner = e.target.value;
+      renderCorporateTab();
+      renderMapTab();
+    });
     $('filter-corp-status').addEventListener('change', (e) => {
       state.corpFilters.status = e.target.value;
       renderCorporateTab();
@@ -4154,6 +4371,43 @@
       renderCorporateTab();
     });
     $('btn-add-corp').addEventListener('click', () => openCorpModal(null));
+
+    // マップ自分・お使い切替
+    $('map-owner-pills').addEventListener('click', (e) => {
+      const btn = e.target.closest('.owner-mini-pill');
+      if (!btn) return;
+      const val = btn.dataset.owner;
+      if (isCorporateMapGroup(state.activeMapGroup)) {
+        state.corpFilters.owner = val;
+        $('filter-corp-owner').value = val;
+        renderCorporateTab();
+      } else {
+        state.filters.owner = val;
+        if (val !== 'errand') {
+          state.filters.requester = 'all';
+          $('filter-requester').value = 'all';
+        }
+        renderCirclesTab();
+      }
+      state.focusedSeatKey = null;
+      renderMapTab();
+    });
+
+    // チェックリスト：自分・お使い絞り込み
+    $('cl-filter-owner').addEventListener('change', (e) => {
+      state.checklistFilters.owner = e.target.value;
+      renderChecklistTab();
+    });
+
+    // モーダル内「お使い」チェックボックス切替
+    $('c-is-errand').addEventListener('change', (e) => {
+      $('c-requester-wrap').classList.toggle('hidden', !e.target.checked);
+      if (e.target.checked) $('c-requester').focus();
+    });
+    $('cp-is-errand').addEventListener('change', (e) => {
+      $('cp-requester-wrap').classList.toggle('hidden', !e.target.checked);
+      if (e.target.checked) $('cp-requester').focus();
+    });
 
     // マップエリア切替＆日程切替＆ズーム＆画像差替
     $('map-day-tabs').addEventListener('click', (e) => {
@@ -4594,6 +4848,7 @@
         }
       }
 
+      const isErrand = Boolean($('c-is-errand').checked);
       const circleObj = {
         id,
         day: $('c-day').value,
@@ -4601,6 +4856,8 @@
         space,
         name: $('c-name').value.trim(),
         author: $('c-author').value.trim(),
+        isErrand,
+        requester: isErrand ? $('c-requester').value.trim() : '',
         prio: $('c-prio').value,
         xurl: $('c-xurl').value.trim(),
         melonurl: $('c-melonurl').value.trim(),
@@ -4623,10 +4880,15 @@
         const prevDay = circleObj.day;
         const prevHall = circleObj.hall;
         const prevPrio = circleObj.prio;
+        const prevErr = circleObj.isErrand;
+        const prevReq = circleObj.requester;
         openCircleModal(null);
         $('c-day').value = prevDay;
         $('c-hall').value = prevHall;
         $('c-prio').value = prevPrio;
+        $('c-is-errand').checked = prevErr;
+        $('c-requester').value = prevReq;
+        $('c-requester-wrap').classList.toggle('hidden', !prevErr);
         $('c-pin-group').value = HALL_TO_GROUP[prevHall] || '東1-3';
         $('form-circle').scrollTop = 0;
         requestAnimationFrame(() => {
@@ -4681,11 +4943,14 @@
     $('form-corp').addEventListener('submit', async (e) => {
       e.preventDefault();
       const id = $('cp-id').value || newId('cp');
+      const isErrand = Boolean($('cp-is-errand').checked);
       const corpObj = {
         id,
         booth: $('cp-booth').value.trim(),
         boothNo: $('cp-boothNo').value.trim(),
         url: $('cp-url').value.trim(),
+        isErrand,
+        requester: isErrand ? $('cp-requester').value.trim() : '',
         menus: [...editDraft.corpMenus],
         memo: $('cp-memo').value.trim(),
         items: readItemEditorRows($('cp-items-container'))

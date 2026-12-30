@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.9.0">
+  <link rel="stylesheet" href="./style.css?v=2.10.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.9</span>
+          <span class="brand-badge">C109 v2.10</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -56,6 +56,17 @@
       <!-- ==================== 1. サークルタブ ==================== -->
       <section id="tab-circles" class="tab-panel active" aria-label="サークル一覧">
         <div class="toolbar-card">
+          <div class="owner-filter-bar">
+            <div class="seg-group" id="circle-owner-seg" role="tablist" aria-label="自分・お使い切り替え">
+              <button type="button" class="seg-btn active" data-owner="all">すべて</button>
+              <button type="button" class="seg-btn" data-owner="mine">自分用</button>
+              <button type="button" class="seg-btn seg-btn-errand" data-owner="errand">🤝 お使い</button>
+            </div>
+            <select id="filter-requester" class="requester-select hidden" aria-label="依頼者で絞り込み">
+              <option value="all">依頼者: 全員</option>
+            </select>
+          </div>
+          <div id="errand-summary-banner" class="errand-summary-banner hidden"></div>
           <div class="filter-grid">
             <label class="filter-item">
               <span>参加日</span>
@@ -138,6 +149,14 @@
         <div class="toolbar-card">
           <div class="filter-grid filter-grid-corp">
             <label class="filter-item">
+              <span>区分</span>
+              <select id="filter-corp-owner">
+                <option value="all">すべて</option>
+                <option value="mine">自分用のみ</option>
+                <option value="errand">🤝 お使いのみ</option>
+              </select>
+            </label>
+            <label class="filter-item">
               <span>状態</span>
               <select id="filter-corp-status">
                 <option value="all">すべて</option>
@@ -177,7 +196,12 @@
               <span>未購入のみ</span>
             </label>
           </div>
-          <div class="checklist-filter-row">
+          <div class="checklist-filter-row checklist-filter-row-4">
+            <select id="cl-filter-owner" aria-label="自分・お使い絞り込み">
+              <option value="all">自分＋お使い</option>
+              <option value="mine">自分用のみ</option>
+              <option value="errand">🤝 お使いのみ</option>
+            </select>
             <select id="cl-filter-day" aria-label="参加日絞り込み">
               <option value="all">全日程</option>
               <option value="1日目">1日目 (12/29)</option>
@@ -251,10 +275,16 @@
           </div>
           <div class="map-legend">
             <span class="map-filter-summary" id="map-filter-summary">絞り込み条件反映中</span>
+            <div class="map-owner-pills" id="map-owner-pills" role="tablist" aria-label="マップ自分・お使い切替">
+              <button type="button" class="owner-mini-pill active" data-owner="all">両方</button>
+              <button type="button" class="owner-mini-pill" data-owner="mine">自分</button>
+              <button type="button" class="owner-mini-pill owner-mini-errand" data-owner="errand">お使い</button>
+            </div>
             <span class="legend-item"><i class="seat-swatch prio-S"></i>S</span>
             <span class="legend-item"><i class="seat-swatch prio-A"></i>A</span>
             <span class="legend-item"><i class="seat-swatch prio-B"></i>B</span>
             <span class="legend-item"><i class="seat-swatch prio-C"></i>C</span>
+            <span class="legend-item legend-errand"><i class="seat-swatch swatch-errand"></i>お使い(紫)</span>
             <span class="legend-hint" id="map-pin-count">0 席色塗り中（タップでお品書き＆買うもの表示）</span>
           </div>
         </div>
@@ -314,13 +344,19 @@
 
         <div class="budget-breakdown-grid">
           <div class="panel-card">
-            <h3 class="panel-title">内訳（サークル / 企業）</h3>
+            <h3 class="panel-title">内訳（自分用 / お使い / サークル / 企業）</h3>
             <div id="budget-source-breakdown" class="breakdown-list"></div>
           </div>
           <div class="panel-card">
             <h3 class="panel-title">参加日別（サークル有効予算 / 残り）</h3>
             <div id="budget-day-breakdown" class="breakdown-list"></div>
           </div>
+        </div>
+
+        <div class="panel-card errand-budget-card">
+          <h3 class="panel-title">🤝 お使い（依頼者別）精算サマリー</h3>
+          <p class="help-text" style="margin:0 0 8px;">他の人から頼まれた分を依頼者ごとに集計します。「購入済み」がそのまま精算（回収）金額になります。</p>
+          <div id="budget-errand-breakdown" class="breakdown-list"></div>
         </div>
       </section>
 
@@ -522,6 +558,18 @@
           <input type="text" id="c-author" placeholder="作家名（任意）" autocomplete="off">
         </label>
 
+        <div class="errand-field-box">
+          <label class="cl-hide-done-toggle errand-toggle-label">
+            <input type="checkbox" id="c-is-errand">
+            <span>🤝 他の人のお使いとして登録する</span>
+          </label>
+          <label class="field hidden" id="c-requester-wrap" style="margin-top:6px;">
+            <span>依頼者名 <small>例: Aさん / 友人（空欄なら「お使い」）</small></span>
+            <input type="text" id="c-requester" list="requester-datalist" placeholder="依頼者の名前（任意）" autocomplete="off">
+          </label>
+        </div>
+        <datalist id="requester-datalist"></datalist>
+
         <div class="form-row-2">
           <label class="field">
             <span>X (旧Twitter) URL</span>
@@ -658,6 +706,17 @@
           <span>URL（公式サイト・X等）</span>
           <input type="url" id="cp-url" placeholder="https://..." autocomplete="off">
         </label>
+
+        <div class="errand-field-box">
+          <label class="cl-hide-done-toggle errand-toggle-label">
+            <input type="checkbox" id="cp-is-errand">
+            <span>🤝 他の人のお使いとして登録する</span>
+          </label>
+          <label class="field hidden" id="cp-requester-wrap" style="margin-top:6px;">
+            <span>依頼者名 <small>例: Aさん / 友人（空欄なら「お使い」）</small></span>
+            <input type="text" id="cp-requester" list="requester-datalist" placeholder="依頼者の名前（任意）" autocomplete="off">
+          </label>
+        </div>
 
         <label class="field">
           <span>自由記述メモ</span>
@@ -878,9 +937,9 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./libs/qrcode.min.js?v=2.9.0"></script>
-  <script src="./libs/jsQR.min.js?v=2.9.0"></script>
-  <script src="./maps/c109-mapdata.js?v=2.9.0"></script>
-  <script src="./app.js?v=2.9.0"></script>
+  <script src="./libs/qrcode.min.js?v=2.10.0"></script>
+  <script src="./libs/jsQR.min.js?v=2.10.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.10.0"></script>
+  <script src="./app.js?v=2.10.0"></script>
 </body>
 </html>
