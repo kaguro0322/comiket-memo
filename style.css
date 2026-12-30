@@ -991,9 +991,89 @@ button, input, select, textarea {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 9px 10px;
+  padding: 7px 9px;
   box-shadow: var(--shadow);
-  margin-bottom: 8px;
+  margin-bottom: 6px;
+}
+
+.map-subbar-compact {
+  margin-top: 5px;
+  padding-top: 5px;
+}
+
+.map-viewport {
+  background: #e2e8f0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  height: calc(100dvh - 275px);
+  min-height: 400px;
+  position: relative;
+}
+
+.map-floating-controls {
+  position: absolute;
+  right: 10px;
+  bottom: 12px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 5px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.16);
+}
+
+.map-fab {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.map-fab:active {
+  background: var(--primary-soft);
+}
+
+.map-fab-focus {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.map-fab-zoom {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.map-desk-bar-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.map-desk-bar-sub {
+  font-size: 11px;
+  opacity: 0.82;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .map-area-tabs {
@@ -1181,16 +1261,6 @@ button, input, select, textarea {
 .seat-swatch.prio-A { background: var(--prio-A); }
 .seat-swatch.prio-B { background: var(--prio-B); }
 .seat-swatch.prio-C { background: var(--prio-C); }
-
-.map-viewport {
-  background: #e2e8f0;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  overflow: hidden;
-  height: calc(100dvh - 335px);
-  min-height: 360px;
-  position: relative;
-}
 
 .map-viewport.image-mode {
   overflow: auto;
@@ -1989,6 +2059,92 @@ button, input, select, textarea {
 
 .modal-sheet-compact {
   max-width: 520px;
+}
+
+.modal-sheet-detail {
+  max-width: 660px;
+  max-height: 92dvh;
+}
+
+/* マップ詳細モーダル：大きく見やすいお品書き画像＆買うもの表示 */
+.detail-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0 6px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink-muted);
+}
+
+.detail-oshinagaki-grid {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 4px;
+}
+
+.detail-menu-card {
+  position: relative;
+  flex: 0 0 84%;
+  scroll-snap-align: start;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #f8fafc;
+  overflow: hidden;
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-oshinagaki-grid.single-img .detail-menu-card {
+  flex: 1 1 100%;
+}
+
+.detail-menu-card img {
+  width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+  display: block;
+  background: #f8fafc;
+}
+
+.detail-menu-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 9px;
+  background: rgba(15, 23, 42, 0.05);
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.detail-empty-menu {
+  padding: 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-alt);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-light);
+}
+
+.detail-nav-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .modal-header {
