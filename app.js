@@ -2024,6 +2024,24 @@
     }).join('');
   }
 
+  function updateFabVisibility() {
+    const fab = $('fab-add');
+    const lbl = $('fab-add-label');
+    if (!fab) return;
+    if (state.activeTab === 'circles') {
+      fab.classList.remove('hidden', 'is-corp');
+      lbl.textContent = 'サークル追加';
+      fab.setAttribute('aria-label', 'サークルを追加');
+    } else if (state.activeTab === 'corporate') {
+      fab.classList.remove('hidden');
+      fab.classList.add('is-corp');
+      lbl.textContent = '企業追加';
+      fab.setAttribute('aria-label', '企業ブースを追加');
+    } else {
+      fab.classList.add('hidden');
+    }
+  }
+
   function renderAll() {
     renderHeaderSummary();
     renderCirclesTab();
@@ -2032,6 +2050,7 @@
     renderMapTab();
     renderBudgetTab();
     renderDataTab();
+    updateFabVisibility();
   }
 
   /* ==================== モーダル：サークル編集＆インタラクティブ席選択 ==================== */
@@ -2266,6 +2285,7 @@
     items.forEach((it) => itemsBox.appendChild(createItemEditorRow(it)));
 
     $('btn-delete-circle').classList.toggle('hidden', !isEdit);
+    $('btn-save-and-continue').classList.toggle('hidden', isEdit);
     $('modal-circle').classList.remove('hidden');
 
     // モーダル表示後にレイアウト幅が確定してからマップ描画＆選択席へフォーカス
@@ -4032,6 +4052,12 @@
       state.selectedEmptyDesk = null;
     });
 
+    // 固定「追加」フローティングボタン（スクロールしても常時押しやすい）
+    $('fab-add').addEventListener('click', () => {
+      if (state.activeTab === 'corporate') openCorpModal(null);
+      else openCircleModal(null);
+    });
+
     // タブ切り替え
     document.querySelectorAll('.bottom-nav .nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4039,6 +4065,7 @@
         state.activeTab = tab;
         document.querySelectorAll('.bottom-nav .nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
         document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
+        updateFabVisibility();
         if (tab === 'checklist') renderChecklistTab();
         if (tab === 'map') renderMapTab();
         if (tab === 'budget') renderBudgetTab();
@@ -4244,6 +4271,7 @@
           state.focusedSeatKey = `企:${resolved.num}`;
           document.querySelectorAll('.bottom-nav .nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'map'));
           document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === 'tab-map'));
+          updateFabVisibility();
           renderMapTab({ resetCamera: false });
           requestAnimationFrame(() => mainMapViewer.focusOnDesks([resolved.desk], 0.45));
         }
@@ -4379,6 +4407,7 @@
           state.focusedSeatKey = resolved ? `${resolved.block}:${resolved.num}` : null;
           document.querySelectorAll('.bottom-nav .nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'map'));
           document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === 'tab-map'));
+          updateFabVisibility();
           renderMapTab({ resetCamera: !resolved });
           if (resolved && resolved.desk && isUsingDataMap(targetGroup)) {
             requestAnimationFrame(() => mainMapViewer.focusOnDesks([resolved.desk], 0.45));
@@ -4543,8 +4572,10 @@
       $('c-items-container').appendChild(createItemEditorRow({ prio: $('c-prio').value || 'A', status: 'unpurchased' }));
     });
 
-    $('form-circle').addEventListener('submit', async (e) => {
-      e.preventDefault();
+    async function saveCircleFromForm({ keepOpenForNext = false } = {}) {
+      const form = $('form-circle');
+      if (!form.reportValidity()) return;
+
       const id = $('c-id').value || newId('c');
       const space = $('c-space').value.trim();
       let hall = $('c-hall').value;
@@ -4586,9 +4617,36 @@
       if (idx >= 0) state.circles[idx] = circleObj;
       else state.circles.push(circleObj);
 
-      $('modal-circle').classList.add('hidden');
       renderAll();
-      showToast('サークルを保存しました');
+
+      if (keepOpenForNext) {
+        const prevDay = circleObj.day;
+        const prevHall = circleObj.hall;
+        const prevPrio = circleObj.prio;
+        openCircleModal(null);
+        $('c-day').value = prevDay;
+        $('c-hall').value = prevHall;
+        $('c-prio').value = prevPrio;
+        $('c-pin-group').value = HALL_TO_GROUP[prevHall] || '東1-3';
+        $('form-circle').scrollTop = 0;
+        requestAnimationFrame(() => {
+          renderPickerMap({ resetCamera: true });
+          $('c-space').focus();
+        });
+        showToast(`「${circleObj.name}」を保存しました（続けて登録できます）`);
+      } else {
+        $('modal-circle').classList.add('hidden');
+        showToast('サークルを保存しました');
+      }
+    }
+
+    $('form-circle').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await saveCircleFromForm({ keepOpenForNext: false });
+    });
+
+    $('btn-save-and-continue').addEventListener('click', async () => {
+      await saveCircleFromForm({ keepOpenForNext: true });
     });
 
     $('btn-delete-circle').addEventListener('click', async () => {
