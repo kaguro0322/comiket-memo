@@ -3,8 +3,14 @@
 
   /* ==================== 定数・マスター定義 ==================== */
   const DB_NAME = 'comiket_memo_db';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const DAY_DATES = {
+    '1日目': '2026-12-29',
+    '2日目': '2026-12-30',
+    '3日目': '2026-12-31'
+  };
+  const AUTO_ARCHIVE_PREF_KEY = 'comiket_auto_archive';
 
   const PRIO_ORDER = { S: 0, A: 1, B: 2, C: 3 };
   const PRIO_COLORS = {
@@ -65,8 +71,10 @@
   const state = {
     circles: [],
     corporate: [],
+    archives: [],
     maps: {}, // カスタム差し替え画像のみ { [group]: dataUrl }
     activeTab: 'circles',
+    archiveDayFilter: 'all',
     activeMapGroup: '東1-3',
     activeZoneId: 'all',
     focusedSeatKey: null,
@@ -317,6 +325,7 @@
         if (!db.objectStoreNames.contains('circles')) db.createObjectStore('circles', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('corporate')) db.createObjectStore('corporate', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('maps')) db.createObjectStore('maps', { keyPath: 'group' });
+        if (!db.objectStoreNames.contains('archives')) db.createObjectStore('archives', { keyPath: 'id' });
       };
       req.onsuccess = (e) => {
         dbInstance = e.target.result;
@@ -356,20 +365,25 @@
     });
   }
 
-  async function dbReplaceAll({ circles, corporate, maps }) {
+  async function dbReplaceAll({ circles, corporate, maps, archives }) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(['circles', 'corporate', 'maps'], 'readwrite');
+      const tx = db.transaction(['circles', 'corporate', 'maps', 'archives'], 'readwrite');
       const cStore = tx.objectStore('circles');
       const cpStore = tx.objectStore('corporate');
       const mStore = tx.objectStore('maps');
+      const aStore = tx.objectStore('archives');
 
       cStore.clear();
       cpStore.clear();
       mStore.clear();
+      if (Array.isArray(archives)) aStore.clear();
 
-      for (const c of circles) cStore.put(c);
-      for (const cp of corporate) cpStore.put(cp);
+      for (const c of circles || []) cStore.put(c);
+      for (const cp of corporate || []) cpStore.put(cp);
+      if (Array.isArray(archives)) {
+        for (const ar of archives) aStore.put(ar);
+      }
       for (const [group, dataUrl] of Object.entries(maps || {})) {
         if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
           mStore.put({ group, dataUrl });
@@ -382,17 +396,144 @@
   }
 
   async function loadAllFromDB() {
-    const [circles, corporate, mapRows] = await Promise.all([
+    const [circles, corporate, mapRows, archives] = await Promise.all([
       dbGetAll('circles'),
       dbGetAll('corporate'),
-      dbGetAll('maps')
+      dbGetAll('maps'),
+      dbGetAll('archives')
     ]);
     state.circles = circles;
     state.corporate = corporate;
+    state.archives = archives;
     state.maps = {};
     for (const row of mapRows) {
       if (row && row.group && row.dataUrl) state.maps[row.group] = row.dataUrl;
     }
+  }
+
+  /* ==================== 日付超過 自動アーカイブ（お品書き・チェックリスト・サークル名・Xリンクのみ保持） ==================== */
+  function getTodayLocalYMD() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function isAutoArchiveEnabled() {
+    try { return localStorage.getItem(AUTO_ARCHIVE_PREF_KEY) !== 'off'; }
+    catch { return true; }
+  }
+
+  function toArchiveRecord(c) {
+    return {
+      id: c.id || newId('ar'),
+      day: c.day || '1日目',
+      archivedAt: new Date().toISOString(),
+      name: c.name || '（無題サークル）',
+      xurl: c.xurl || '',
+      menus: Array.isArray(c.menus) ? [...c.menus] : [],
+      items: Array.isArray(c.items)
+        ? c.items.map((it) => ({
+            name: it.name || '',
+            price: Math.max(0, Number(it.price) || 0),
+            prio: it.prio || 'B',
+            status: it.status || 'unpurchased'
+          }))
+        : []
+    };
+  }
+
+  async function runAutoArchive({ force = false } = {}) {
+    if (!force && !isAutoArchiveEnabled()) return 0;
+    const today = getTodayLocalYMD();
+    const expired = state.circles.filter((c) => {
+      const eventDate = DAY_DATES[c.day];
+      return eventDate && today > eventDate;
+    });
+    if (!expired.length) return 0;
+
+    for (const c of expired) {
+      const ar = toArchiveRecord(c);
+      await dbPut('archives', ar);
+      await dbDelete('circles', c.id);
+    }
+    await loadAllFromDB();
+    return expired.length;
+  }
+
+  function renderArchiveModal() {
+    const dayF = state.archiveDayFilter;
+    document.querySelectorAll('#archive-day-seg .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.day === dayF);
+    });
+    const list = state.archives
+      .filter((a) => dayF === 'all' || a.day === dayF)
+      .sort((a, b) => {
+        const da = DAY_ORDER.indexOf(a.day);
+        const db = DAY_ORDER.indexOf(b.day);
+        if (da !== db) return (da === -1 ? 99 : da) - (db === -1 ? 99 : db);
+        return String(a.name || '').localeCompare(String(b.name || ''), 'ja');
+      });
+
+    const box = $('archive-list');
+    if (!list.length) {
+      box.innerHTML = `<div class="empty-card"><p>${state.archives.length ? '選択した日程のアーカイブはありません。' : 'まだアーカイブされたサークルはありません（参加日を過ぎたサークルが自動で整理されます）。'}</p></div>`;
+      return;
+    }
+
+    box.innerHTML = list.map((ar) => {
+      const xHref = safeUrl(ar.xurl);
+      return `
+        <article class="entry-card archive-card">
+          <div class="entry-info">
+            <div class="entry-badges">
+              <span class="meta-pill">${esc(ar.day || '')}</span>
+              <span class="meta-pill">アーカイブ済</span>
+            </div>
+            <div class="entry-title-row">
+              <h3 class="entry-name">${esc(ar.name)}</h3>
+              <button type="button" class="btn-text btn-xs" style="color:var(--danger);" data-action="delete-archive" data-archive-id="${esc(ar.id)}">削除</button>
+            </div>
+            ${xHref ? `<div class="entry-links"><a class="ext-link link-x" href="${esc(xHref)}" target="_blank" rel="noopener noreferrer">𝕏 (Twitter) ↗</a></div>` : ''}
+          </div>
+          ${renderMenusStrip('archive', ar.id, ar.menus)}
+          ${renderWishlistHtml('archive', ar.id, ar.items)}
+        </article>
+      `;
+    }).join('');
+  }
+
+  function compressDataUrl(dataUrl, maxDim = 960, quality = 0.68) {
+    return new Promise((resolve) => {
+      if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+        resolve(dataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => resolve(dataUrl);
+      img.onload = () => {
+        let { naturalWidth: w, naturalHeight: h } = img;
+        if (!w || !h) { resolve(dataUrl); return; }
+        if (w > maxDim || h > maxDim) {
+          const ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        try {
+          const out = canvas.toDataURL('image/jpeg', quality);
+          resolve(out.length < dataUrl.length ? out : dataUrl);
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.src = dataUrl;
+    });
   }
 
   /* ==================== 画像自動圧縮（Canvas API） ==================== */
@@ -1232,6 +1373,11 @@
   function renderCirclesTab() {
     const filtered = getFilteredCircles();
     $('circles-count').textContent = `${filtered.length} 件表示（全 ${state.circles.length} 件）`;
+    const arBtn = $('btn-open-archive-bar');
+    if (arBtn) {
+      arBtn.classList.toggle('hidden', state.archives.length === 0);
+      arBtn.textContent = `📦 アーカイブ (${state.archives.length})`;
+    }
     const container = $('circles-list');
 
     if (!filtered.length) {
@@ -1827,10 +1973,12 @@
     const circleItems = state.circles.reduce((s, c) => s + (c.items ? c.items.length : 0), 0);
     const corpItems = state.corporate.reduce((s, cp) => s + (cp.items ? cp.items.length : 0), 0);
     const imgCount = state.circles.reduce((s, c) => s + (c.cut ? 1 : 0) + (c.menus ? c.menus.length : 0), 0)
-      + state.corporate.reduce((s, cp) => s + (cp.menus ? cp.menus.length : 0), 0);
+      + state.corporate.reduce((s, cp) => s + (cp.menus ? cp.menus.length : 0), 0)
+      + state.archives.reduce((s, a) => s + (a.menus ? a.menus.length : 0), 0);
     const approxBytes = new Blob([JSON.stringify({
       circles: state.circles,
       corporate: state.corporate,
+      archives: state.archives,
       maps: state.maps
     })]).size;
     const sizeText = approxBytes >= 1024 * 1024
@@ -1838,11 +1986,15 @@
       : `${Math.max(1, Math.round(approxBytes / 1024))} KB`;
 
     $('storage-stats').innerHTML = `
-      <div class="stat-box"><span class="stat-value">${state.circles.length}</span><span class="stat-label">サークル</span></div>
+      <div class="stat-box"><span class="stat-value">${state.circles.length}</span><span class="stat-label">現役サークル</span></div>
       <div class="stat-box"><span class="stat-value">${state.corporate.length}</span><span class="stat-label">企業ブース</span></div>
-      <div class="stat-box"><span class="stat-value">${circleItems + corpItems}</span><span class="stat-label">欲しい商品</span></div>
-      <div class="stat-box"><span class="stat-value">${sizeText}</span><span class="stat-label">画像${imgCount}枚含む</span></div>
+      <div class="stat-box"><span class="stat-value">${state.archives.length}</span><span class="stat-label">アーカイブ</span></div>
+      <div class="stat-box"><span class="stat-value">${sizeText}</span><span class="stat-label">商品${circleItems + corpItems} / 画像${imgCount}枚</span></div>
     `;
+    const arInline = $('archive-count-inline');
+    if (arInline) arInline.textContent = String(state.archives.length);
+    const autoChk = $('toggle-auto-archive');
+    if (autoChk) autoChk.checked = isAutoArchiveEnabled();
 
     $('custom-maps-list').innerHTML = MAP_GROUPS.map((g) => {
       const isCustom = Boolean(state.maps[g]);
@@ -2288,13 +2440,26 @@
 
   /* ==================== ステータス即更新 ==================== */
   async function updateItemStatus(entryType, entryId, itemIdx, newStatus) {
-    const list = entryType === 'corporate' ? state.corporate : state.circles;
-    const store = entryType === 'corporate' ? 'corporate' : 'circles';
+    const list = entryType === 'corporate'
+      ? state.corporate
+      : entryType === 'archive'
+        ? state.archives
+        : state.circles;
+    const store = entryType === 'corporate'
+      ? 'corporate'
+      : entryType === 'archive'
+        ? 'archives'
+        : 'circles';
     const entry = list.find((e) => e.id === entryId);
     if (!entry || !entry.items || !entry.items[itemIdx]) return;
 
     entry.items[itemIdx].status = newStatus;
     await dbPut(store, entry);
+
+    if (entryType === 'archive') {
+      renderArchiveModal();
+      return;
+    }
 
     renderHeaderSummary();
     if (entryType === 'corporate') {
@@ -2606,20 +2771,28 @@
     window.print();
   }
 
-  /* ==================== JSON エクスポート / インポート ==================== */
-  function handleExportJSON() {
+  /* ==================== JSON エクスポート / インポート / スリム化 ==================== */
+  function handleExportJSON({ lite = false } = {}) {
+    const includeArchive = Boolean($('export-include-archive') && $('export-include-archive').checked);
+    const stripCircleImgs = (c) => ({ ...c, cut: '', menus: [] });
+    const stripCorpImgs = (cp) => ({ ...cp, menus: [] });
+
     const payload = {
       version: 2,
+      lite,
       exportedAt: new Date().toISOString(),
-      circles: state.circles,
-      corporate: state.corporate,
-      maps: state.maps
+      circles: lite ? state.circles.map(stripCircleImgs) : state.circles,
+      corporate: lite ? state.corporate.map(stripCorpImgs) : state.corporate,
+      archives: includeArchive ? (lite ? state.archives.map((a) => ({ ...a, menus: [] })) : state.archives) : [],
+      maps: lite ? {} : state.maps
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const jsonStr = JSON.stringify(payload);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
-    const filename = `comiket-memo-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+    const suffix = lite ? 'lite' : 'full';
+    const filename = `comiket-memo-${suffix}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
 
     const a = document.createElement('a');
     a.href = url;
@@ -2628,7 +2801,69 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`JSONファイルを書き出しました（${filename}）`);
+    const kb = Math.max(1, Math.round(blob.size / 1024));
+    showToast(`${lite ? '軽量' : 'フル'}JSON（約${kb}KB）を書き出しました`);
+  }
+
+  async function handleRecompressImages() {
+    const beforeBytes = new Blob([JSON.stringify({
+      circles: state.circles, corporate: state.corporate, archives: state.archives, maps: state.maps
+    })]).size;
+    if (!confirm('保存済みのサークルカット・お品書き画像を軽量サイズへ再圧縮しますか？\n（文字が読める画質を維持しつつJSONサイズを大幅に削減します）')) return;
+
+    showToast('画像を再圧縮しています...', 4000);
+    for (const c of state.circles) {
+      let changed = false;
+      if (c.cut) {
+        const next = await compressDataUrl(c.cut, 480, 0.72);
+        if (next !== c.cut) { c.cut = next; changed = true; }
+      }
+      if (Array.isArray(c.menus) && c.menus.length) {
+        const nextMenus = [];
+        for (const m of c.menus) {
+          const nm = await compressDataUrl(m, 960, 0.68);
+          if (nm !== m) changed = true;
+          nextMenus.push(nm);
+        }
+        c.menus = nextMenus;
+      }
+      if (changed) await dbPut('circles', c);
+    }
+    for (const cp of state.corporate) {
+      let changed = false;
+      if (Array.isArray(cp.menus) && cp.menus.length) {
+        const nextMenus = [];
+        for (const m of cp.menus) {
+          const nm = await compressDataUrl(m, 960, 0.68);
+          if (nm !== m) changed = true;
+          nextMenus.push(nm);
+        }
+        cp.menus = nextMenus;
+      }
+      if (changed) await dbPut('corporate', cp);
+    }
+    for (const ar of state.archives) {
+      let changed = false;
+      if (Array.isArray(ar.menus) && ar.menus.length) {
+        const nextMenus = [];
+        for (const m of ar.menus) {
+          const nm = await compressDataUrl(m, 960, 0.68);
+          if (nm !== m) changed = true;
+          nextMenus.push(nm);
+        }
+        ar.menus = nextMenus;
+      }
+      if (changed) await dbPut('archives', ar);
+    }
+
+    await loadAllFromDB();
+    renderAll();
+    const afterBytes = new Blob([JSON.stringify({
+      circles: state.circles, corporate: state.corporate, archives: state.archives, maps: state.maps
+    })]).size;
+    const fmtSize = (b) => b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(2)}MB` : `${Math.round(b / 1024)}KB`;
+    const pct = beforeBytes > 0 ? Math.max(0, Math.round((1 - afterBytes / beforeBytes) * 100)) : 0;
+    showToast(`軽量化完了: ${fmtSize(beforeBytes)} → ${fmtSize(afterBytes)}（${pct}%削減）`, 4200);
   }
 
   async function handleImportJSON(file) {
@@ -2640,17 +2875,18 @@
       }
       const cList = Array.isArray(parsed.circles) ? parsed.circles : [];
       const cpList = Array.isArray(parsed.corporate) ? parsed.corporate : [];
+      const arList = Array.isArray(parsed.archives) ? parsed.archives : null;
       const mObj = parsed.maps && typeof parsed.maps === 'object' ? parsed.maps : {};
 
-      if (parsed.partial) {
+      if (parsed.partial || parsed.lite) {
         const okMerge = confirm(
-          `共有ファイル「${parsed.label || '部分データ'}」を取り込みますか？\n\n` +
-          `サークル: ${cList.length}件 / 企業: ${cpList.length}件（お品書き画像含む）\n` +
-          `※現在のデータは消さずに「追加（マージ）」されます。`
+          `${parsed.lite ? '軽量JSON（画像なし）' : '共有データ'}を読み込みますか？\n\n` +
+          `サークル: ${cList.length}件 / 企業: ${cpList.length}件\n` +
+          `※既存データへ追加・更新（マージ）され、この端末の画像データは保持されます。`
         );
         if (!okMerge) return;
-        await mergeImportedData(cList, cpList);
-        showToast(`共有データを追加しました（サークル${cList.length}件・企業${cpList.length}件）`);
+        await mergeImportedData(cList, cpList, { preserveExistingImages: true });
+        showToast(`データをマージしました（サークル${cList.length}件・企業${cpList.length}件）`);
         return;
       }
 
@@ -2661,7 +2897,7 @@
       );
       if (!ok) return;
 
-      await dbReplaceAll({ circles: cList, corporate: cpList, maps: mObj });
+      await dbReplaceAll({ circles: cList, corporate: cpList, maps: mObj, archives: arList });
       await loadAllFromDB();
       renderAll();
       showToast(`データを復元しました（サークル${cList.length}件・企業${cpList.length}件）`);
@@ -2670,9 +2906,18 @@
     }
   }
 
-  async function mergeImportedData(circlesToAdd, corpsToAdd) {
+  async function mergeImportedData(circlesToAdd, corpsToAdd, { preserveExistingImages = true } = {}) {
+    const existingById = new Map(state.circles.map((c) => [c.id, c]));
+    const existingBySig = new Map(state.circles.map((c) => [`${c.day}|${c.hall}|${normalizeHalfWidth(c.space)}|${c.name}`, c]));
+
     for (const rawC of circlesToAdd || []) {
-      const c = { ...rawC, id: rawC.id || newId('c') };
+      const sig = `${rawC.day}|${rawC.hall}|${normalizeHalfWidth(rawC.space)}|${rawC.name}`;
+      const match = existingById.get(rawC.id) || existingBySig.get(sig);
+      const c = { ...rawC, id: (match && match.id) || rawC.id || newId('c') };
+      if (preserveExistingImages && match) {
+        if (!c.cut && match.cut) c.cut = match.cut;
+        if ((!c.menus || !c.menus.length) && match.menus && match.menus.length) c.menus = [...match.menus];
+      }
       if (!c.seat) {
         const found = lookupC109Seat(c.space, HALL_TO_GROUP[c.hall]);
         if (found) {
@@ -2682,12 +2927,381 @@
       }
       await dbPut('circles', c);
     }
+
+    const corpById = new Map(state.corporate.map((cp) => [cp.id, cp]));
+    const corpByNo = new Map(state.corporate.map((cp) => [`${extractCorpBoothKey(cp.boothNo)}|${cp.booth}`, cp]));
     for (const rawCp of corpsToAdd || []) {
-      const cp = { ...rawCp, id: rawCp.id || newId('cp') };
+      const sig = `${extractCorpBoothKey(rawCp.boothNo)}|${rawCp.booth}`;
+      const match = corpById.get(rawCp.id) || corpByNo.get(sig);
+      const cp = { ...rawCp, id: (match && match.id) || rawCp.id || newId('cp') };
+      if (preserveExistingImages && match) {
+        if ((!cp.menus || !cp.menus.length) && match.menus && match.menus.length) cp.menus = [...match.menus];
+      }
       await dbPut('corporate', cp);
     }
     await loadAllFromDB();
     renderAll();
+  }
+
+  /* ==================== QRコード移行（移行元マルチQR表示 ⇄ 移行先カメラ読取） ==================== */
+  const qrSendState = {
+    chunks: [],
+    index: 0,
+    autoplay: true,
+    timer: null
+  };
+
+  const qrScanState = {
+    stream: null,
+    rafId: null,
+    sid: null,
+    total: 0,
+    chunks: new Map(),
+    busy: false
+  };
+
+  function packDataForQR(scope) {
+    let circles = [];
+    let corps = [];
+    if (scope === 'active') {
+      circles = state.circles;
+      corps = state.corporate;
+    } else if (scope === 'corporate') {
+      corps = state.corporate;
+    } else {
+      circles = state.circles.filter((c) => c.day === scope);
+    }
+
+    const cPacked = circles.map((c) => [
+      c.id || '',
+      Math.max(0, DAY_ORDER.indexOf(c.day)),
+      Math.max(0, HALL_ORDER.indexOf(c.hall)),
+      c.space || '',
+      c.name || '',
+      c.author || '',
+      Math.max(0, PRIO_CODES.indexOf(c.prio || 'B')),
+      packXUrl(c.xurl),
+      c.melonurl || '',
+      c.memo || '',
+      (c.items || []).map((it) => [
+        it.name || '',
+        Math.max(0, Number(it.price) || 0),
+        Math.max(0, PRIO_CODES.indexOf(it.prio || 'B')),
+        Math.max(0, STATUS_CODES.indexOf(it.status || 'unpurchased'))
+      ])
+    ]);
+
+    const cpPacked = corps.map((cp) => [
+      cp.id || '',
+      cp.boothNo || '',
+      cp.booth || '',
+      packXUrl(cp.url),
+      cp.memo || '',
+      (cp.items || []).map((it) => [
+        it.name || '',
+        Math.max(0, Number(it.price) || 0),
+        Math.max(0, PRIO_CODES.indexOf(it.prio || 'B')),
+        Math.max(0, STATUS_CODES.indexOf(it.status || 'unpurchased'))
+      ])
+    ]);
+
+    return {
+      circlesCount: circles.length,
+      corpsCount: corps.length,
+      payload: [2, scope, cPacked, cpPacked]
+    };
+  }
+
+  function unpackDataFromQR(arr) {
+    if (!Array.isArray(arr) || arr[0] !== 2) return null;
+    const cRaw = Array.isArray(arr[2]) ? arr[2] : [];
+    const cpRaw = Array.isArray(arr[3]) ? arr[3] : [];
+
+    const circles = cRaw.map((r) => {
+      const hall = HALL_ORDER[r[2]] || '東1';
+      const space = r[3] || '';
+      const found = lookupC109Seat(space, HALL_TO_GROUP[hall]);
+      return {
+        id: r[0] || newId('c'),
+        day: DAY_ORDER[r[1]] || '1日目',
+        hall,
+        space,
+        name: r[4] || '',
+        author: r[5] || '',
+        prio: PRIO_CODES[r[6]] || 'B',
+        xurl: unpackXUrl(r[7]),
+        melonurl: r[8] || '',
+        memo: r[9] || '',
+        cut: '',
+        menus: [],
+        seat: found ? { group: found.group, block: found.block, num: found.num } : null,
+        pin: found ? found.pin : null,
+        items: (r[10] || []).map((it) => ({
+          name: it[0] || '',
+          price: Number(it[1]) || 0,
+          prio: PRIO_CODES[it[2]] || 'B',
+          status: STATUS_CODES[it[3]] || 'unpurchased'
+        }))
+      };
+    });
+
+    const corporate = cpRaw.map((r) => ({
+      id: r[0] || newId('cp'),
+      boothNo: r[1] || '',
+      booth: r[2] || '',
+      url: unpackXUrl(r[3]),
+      memo: r[4] || '',
+      menus: [],
+      items: (r[5] || []).map((it) => ({
+        name: it[0] || '',
+        price: Number(it[1]) || 0,
+        prio: PRIO_CODES[it[2]] || 'B',
+        status: STATUS_CODES[it[3]] || 'unpurchased'
+      }))
+    }));
+
+    return { scope: arr[1], circles, corporate };
+  }
+
+  function drawQrToCanvas(canvas, text) {
+    if (typeof window.qrcode !== 'function') {
+      throw new Error('QR生成ライブラリが読み込まれていません');
+    }
+    const qr = window.qrcode(0, 'L');
+    qr.addData(text);
+    qr.make();
+    const count = qr.getModuleCount();
+    const quiet = 4;
+    const totalMods = count + quiet * 2;
+    const scale = Math.max(4, Math.floor(320 / totalMods));
+    const size = totalMods * scale;
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#0f172a';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c)) {
+          ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+        }
+      }
+    }
+  }
+
+  function renderCurrentQrFrame() {
+    if (!qrSendState.chunks.length) return;
+    const idx = qrSendState.index % qrSendState.chunks.length;
+    drawQrToCanvas($('qr-send-canvas'), qrSendState.chunks[idx]);
+    $('qr-page-label').textContent = `${idx + 1} / ${qrSendState.chunks.length}`;
+    $('btn-qr-autoplay').textContent = `自動切替: ${qrSendState.autoplay ? 'ON' : 'OFF'}`;
+  }
+
+  function stopQrSendModal() {
+    clearInterval(qrSendState.timer);
+    qrSendState.timer = null;
+    $('modal-qr-send').classList.add('hidden');
+  }
+
+  async function openQrSendModal() {
+    const scope = $('qr-export-scope').value;
+    const { circlesCount, corpsCount, payload } = packDataForQR(scope);
+    if (circlesCount === 0 && corpsCount === 0) {
+      showToast('選択した範囲に送信できるデータがありません');
+      return;
+    }
+
+    const hash = await compressTextToHash(JSON.stringify(payload));
+    const encoded = hash.startsWith('#s=') ? 'z:' + hash.slice(3) : 'r:' + hash.slice(4);
+
+    // 1枚あたり520文字以内に収めてスマホカメラで確実に読める密度に分割
+    const CHUNK_SIZE = 520;
+    const rawChunks = [];
+    for (let i = 0; i < encoded.length; i += CHUNK_SIZE) {
+      rawChunks.push(encoded.slice(i, i + CHUNK_SIZE));
+    }
+    const sid = Math.random().toString(36).slice(2, 6);
+    const total = rawChunks.length;
+    qrSendState.chunks = rawChunks.map((part, i) => `CMQR1|${i + 1}/${total}|${sid}|${part}`);
+    qrSendState.index = 0;
+    qrSendState.autoplay = total > 1;
+
+    $('qr-send-meta').textContent = `送信対象: サークル ${circlesCount}件・企業 ${corpsCount}件（QR全${total}枚／圧縮後 ${encoded.length}文字）`;
+    $('qr-multi-controls').classList.toggle('hidden', total <= 1);
+    $('modal-qr-send').classList.remove('hidden');
+
+    renderCurrentQrFrame();
+    clearInterval(qrSendState.timer);
+    if (total > 1) {
+      qrSendState.timer = setInterval(() => {
+        if (!qrSendState.autoplay) return;
+        qrSendState.index = (qrSendState.index + 1) % qrSendState.chunks.length;
+        renderCurrentQrFrame();
+      }, 1150);
+    }
+  }
+
+  function stopQrScanner() {
+    if (qrScanState.rafId) {
+      cancelAnimationFrame(qrScanState.rafId);
+      qrScanState.rafId = null;
+    }
+    if (qrScanState.stream) {
+      qrScanState.stream.getTracks().forEach((t) => t.stop());
+      qrScanState.stream = null;
+    }
+    const video = $('qr-scan-video');
+    if (video) video.srcObject = null;
+    qrScanState.busy = false;
+    $('modal-qr-scan').classList.add('hidden');
+  }
+
+  function renderScanChunksProgress() {
+    const box = $('qr-scan-chunks');
+    if (qrScanState.total <= 1) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const pills = [];
+    for (let i = 1; i <= qrScanState.total; i++) {
+      const got = qrScanState.chunks.has(i);
+      pills.push(`<span class="qr-chunk-pill ${got ? 'got' : ''}">${i}${got ? ' ✓' : '…'}</span>`);
+    }
+    box.innerHTML = pills.join('');
+  }
+
+  async function handleDecodedQrPayload(rawText) {
+    if (!rawText || qrScanState.busy) return;
+
+    // 1. 共有URL形式（#s=...）を読み取った場合
+    const hashIdx = rawText.indexOf('#s=');
+    if (hashIdx >= 0) {
+      qrScanState.busy = true;
+      stopQrScanner();
+      try {
+        const decoded = await decodeCompactShareHash(rawText.slice(hashIdx));
+        if (decoded) openSharedViewModal(decoded);
+      } catch {
+        showToast('共有URLの読み取りに失敗しました');
+      }
+      return;
+    }
+
+    // 2. マルチQR移行パケット: CMQR1|idx/total|sid|data
+    if (!rawText.startsWith('CMQR1|')) return;
+    const parts = rawText.split('|');
+    if (parts.length < 4) return;
+    const [idxStr, totalStr] = parts[1].split('/');
+    const idx = parseInt(idxStr, 10);
+    const total = parseInt(totalStr, 10);
+    const sid = parts[2];
+    const chunkData = parts.slice(3).join('|');
+    if (!idx || !total || !sid) return;
+
+    if (qrScanState.sid !== sid) {
+      qrScanState.sid = sid;
+      qrScanState.total = total;
+      qrScanState.chunks = new Map();
+    }
+    if (!qrScanState.chunks.has(idx)) {
+      qrScanState.chunks.set(idx, chunkData);
+      renderScanChunksProgress();
+      $('qr-scan-status').textContent = `受信中：${qrScanState.chunks.size} / ${total} 枚読み取り完了（そのままカメラを向けてください）`;
+    }
+
+    if (qrScanState.chunks.size === total) {
+      qrScanState.busy = true;
+      stopQrScanner();
+      try {
+        let joined = '';
+        for (let i = 1; i <= total; i++) joined += qrScanState.chunks.get(i) || '';
+        const hashLike = joined.startsWith('z:') ? '#s=' + joined.slice(2) : '#s0=' + joined.slice(2);
+        const jsonStr = await decompressHashToText(hashLike);
+        const unpacked = unpackDataFromQR(JSON.parse(jsonStr));
+        if (!unpacked) throw new Error('QRデータの形式が不正です');
+
+        const ok = confirm(
+          `QRコードからデータを受信しました！\n\n` +
+          `サークル: ${unpacked.circles.length}件 / 企業: ${unpacked.corporate.length}件\n` +
+          `※既存データへ追加・更新（マージ）されます（この端末の既存画像は保持されます）。`
+        );
+        if (!ok) return;
+
+        await mergeImportedData(unpacked.circles, unpacked.corporate, { preserveExistingImages: true });
+        showToast(`QR移行完了！（サークル${unpacked.circles.length}件・企業${unpacked.corporate.length}件）`, 3500);
+      } catch (err) {
+        alert(`QRデータの復元に失敗しました：\n${err.message || err}`);
+      }
+    }
+  }
+
+  async function openQrScanModal() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      alert('このブラウザではカメラ起動に対応していません（HTTPS環境またはiOS Safari / Chromeでご利用ください）。');
+      return;
+    }
+    qrScanState.sid = null;
+    qrScanState.total = 0;
+    qrScanState.chunks = new Map();
+    qrScanState.busy = false;
+    $('qr-scan-chunks').classList.add('hidden');
+    $('qr-scan-status').textContent = 'カメラを起動中... 移行元のQRコードを枠内に映してください。';
+    $('modal-qr-scan').classList.remove('hidden');
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      qrScanState.stream = stream;
+      const video = $('qr-scan-video');
+      video.srcObject = stream;
+      await video.play();
+      $('qr-scan-status').textContent = 'カメラ待機中：移行元のQRコードを枠内に映してください。';
+
+      const canvas = $('qr-scan-canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const detector = typeof window.BarcodeDetector === 'function'
+        ? new window.BarcodeDetector({ formats: ['qr_code'] })
+        : null;
+
+      let lastScanAt = 0;
+      const tick = async (ts) => {
+        if (!qrScanState.stream) return;
+        if (ts - lastScanAt >= 120 && video.readyState >= 2 && video.videoWidth > 0) {
+          lastScanAt = ts;
+          try {
+            let foundText = null;
+            if (detector) {
+              const codes = await detector.detect(video);
+              if (codes && codes.length && codes[0].rawValue) foundText = codes[0].rawValue;
+            }
+            if (!foundText && typeof window.jsQR === 'function') {
+              const sw = Math.min(640, video.videoWidth);
+              const sh = Math.round((video.videoHeight / video.videoWidth) * sw);
+              canvas.width = sw;
+              canvas.height = sh;
+              ctx.drawImage(video, 0, 0, sw, sh);
+              const imgData = ctx.getImageData(0, 0, sw, sh);
+              const res = window.jsQR(imgData.data, sw, sh, { inversionAttempts: 'dontInvert' });
+              if (res && res.data) foundText = res.data;
+            }
+            if (foundText) await handleDecodedQrPayload(foundText);
+          } catch {
+            // ignore transient frame decode error
+          }
+        }
+        if (qrScanState.stream) {
+          qrScanState.rafId = requestAnimationFrame(tick);
+        }
+      };
+      qrScanState.rafId = requestAnimationFrame(tick);
+    } catch (err) {
+      stopQrScanner();
+      alert(`カメラの起動に失敗しました：\n${err.message || err}`);
+    }
   }
 
   /* ==================== 共有機能（HTMLファイル / 圧縮短縮URL / 部分JSON） ==================== */
@@ -3550,7 +4164,7 @@
         const entryType = actionEl.dataset.entryType;
         const entryId = actionEl.dataset.entryId;
         const itemIdx = Number(actionEl.dataset.itemIdx);
-        const list = entryType === 'corporate' ? state.corporate : state.circles;
+        const list = entryType === 'corporate' ? state.corporate : entryType === 'archive' ? state.archives : state.circles;
         const entry = list.find((x) => x.id === entryId);
         if (!entry || !entry.items || !entry.items[itemIdx]) return;
         const nextSt = entry.items[itemIdx].status === 'purchased' ? 'unpurchased' : 'purchased';
@@ -3560,12 +4174,21 @@
         if (c && c.cut) openLightbox([c.cut], 0, `${c.name}（サークルカット）`);
       } else if (action === 'open-menu-lightbox') {
         const entryType = actionEl.dataset.entryType;
-        const list = entryType === 'corporate' ? state.corporate : state.circles;
+        const list = entryType === 'corporate' ? state.corporate : entryType === 'archive' ? state.archives : state.circles;
         const entry = list.find((x) => x.id === actionEl.dataset.entryId);
         if (entry && entry.menus && entry.menus.length) {
           const title = entryType === 'corporate' ? entry.booth : entry.name;
           openLightbox(entry.menus, Number(actionEl.dataset.imgIdx) || 0, `${title}（お品書き）`);
         }
+      } else if (action === 'delete-archive') {
+        const aid = actionEl.dataset.archiveId;
+        if (!aid || !confirm('このアーカイブ項目を削除しますか？')) return;
+        await dbDelete('archives', aid);
+        state.archives = state.archives.filter((a) => a.id !== aid);
+        renderArchiveModal();
+        renderCirclesTab();
+        renderDataTab();
+        showToast('アーカイブから削除しました');
       } else if (action === 'open-pin-detail') {
         const c = state.circles.find((x) => x.id === actionEl.dataset.circleId);
         if (c) openSeatDetailModal([{ circle: c, num: Number(actionEl.dataset.seqNum) }]);
@@ -3644,7 +4267,10 @@
 
     document.querySelectorAll('.modal-backdrop').forEach((bd) => {
       bd.addEventListener('click', (e) => {
-        if (e.target === bd) bd.classList.add('hidden');
+        if (e.target !== bd) return;
+        if (bd.id === 'modal-qr-send') stopQrSendModal();
+        else if (bd.id === 'modal-qr-scan') stopQrScanner();
+        else bd.classList.add('hidden');
       });
     });
 
@@ -3730,7 +4356,7 @@
       e.target.value = '';
       if (!file) return;
       try {
-        editDraft.circleCut = await compressImageFile(file, 640, 0.82);
+        editDraft.circleCut = await compressImageFile(file, 520, 0.76);
         renderCircleCutPreview();
       } catch (err) {
         alert(`画像の処理に失敗しました: ${err.message}`);
@@ -3746,7 +4372,7 @@
       const files = Array.from(e.target.files || []);
       e.target.value = '';
       for (const f of files) {
-        try { editDraft.circleMenus.push(await compressImageFile(f, 1400, 0.82)); }
+        try { editDraft.circleMenus.push(await compressImageFile(f, 1080, 0.74)); }
         catch (err) { console.error(err); }
       }
       renderMenusEditGrid('c-menus-preview', editDraft.circleMenus);
@@ -3823,7 +4449,7 @@
       const files = Array.from(e.target.files || []);
       e.target.value = '';
       for (const f of files) {
-        try { editDraft.corpMenus.push(await compressImageFile(f, 1400, 0.82)); }
+        try { editDraft.corpMenus.push(await compressImageFile(f, 1080, 0.74)); }
         catch (err) { console.error(err); }
       }
       renderMenusEditGrid('cp-menus-preview', editDraft.corpMenus);
@@ -3883,8 +4509,56 @@
       if (e.target === $('lightbox-stage')) $('lightbox').classList.add('hidden');
     });
 
-    /* ----- データタブ ----- */
-    $('btn-export-json').addEventListener('click', handleExportJSON);
+    /* ----- データタブ・QR移行・アーカイブ ----- */
+    $('btn-qr-show').addEventListener('click', openQrSendModal);
+    $('btn-qr-scan').addEventListener('click', openQrScanModal);
+    $('btn-close-qr-send').addEventListener('click', stopQrSendModal);
+    $('btn-close-qr-scan').addEventListener('click', stopQrScanner);
+    $('btn-qr-prev').addEventListener('click', () => {
+      if (!qrSendState.chunks.length) return;
+      qrSendState.index = (qrSendState.index - 1 + qrSendState.chunks.length) % qrSendState.chunks.length;
+      renderCurrentQrFrame();
+    });
+    $('btn-qr-next').addEventListener('click', () => {
+      if (!qrSendState.chunks.length) return;
+      qrSendState.index = (qrSendState.index + 1) % qrSendState.chunks.length;
+      renderCurrentQrFrame();
+    });
+    $('btn-qr-autoplay').addEventListener('click', () => {
+      qrSendState.autoplay = !qrSendState.autoplay;
+      renderCurrentQrFrame();
+    });
+
+    const openArchive = () => {
+      state.archiveDayFilter = 'all';
+      renderArchiveModal();
+      $('modal-archive').classList.remove('hidden');
+    };
+    $('btn-open-archive-bar').addEventListener('click', openArchive);
+    $('btn-open-archive-data').addEventListener('click', openArchive);
+    $('archive-day-seg').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      state.archiveDayFilter = btn.dataset.day;
+      renderArchiveModal();
+    });
+    $('toggle-auto-archive').addEventListener('change', (e) => {
+      try { localStorage.setItem(AUTO_ARCHIVE_PREF_KEY, e.target.checked ? 'on' : 'off'); } catch {}
+      showToast(e.target.checked ? '自動アーカイブをONにしました' : '自動アーカイブをOFFにしました');
+    });
+    $('btn-run-archive-now').addEventListener('click', async () => {
+      const moved = await runAutoArchive({ force: true });
+      if (moved > 0) {
+        renderAll();
+        showToast(`過ぎた日程の ${moved}サークルをアーカイブ化しました`);
+      } else {
+        showToast('アーカイブ対象（日付超過）のサークルはありません');
+      }
+    });
+
+    $('btn-export-json').addEventListener('click', () => handleExportJSON({ lite: false }));
+    $('btn-export-lite-json').addEventListener('click', () => handleExportJSON({ lite: true }));
+    $('btn-recompress-images').addEventListener('click', handleRecompressImages);
     $('input-import-json').addEventListener('change', (e) => {
       const file = e.target.files[0];
       e.target.value = '';
@@ -3892,9 +4566,9 @@
     });
     $('btn-load-sample').addEventListener('click', loadSampleData);
     $('btn-clear-all').addEventListener('click', async () => {
-      if (!confirm('保存されているすべてのサークル・企業ブース・画像・カスタムマップを削除します。\n本当に初期化しますか？')) return;
+      if (!confirm('保存されているすべてのサークル・企業ブース・アーカイブ・画像・カスタムマップを削除します。\n本当に初期化しますか？')) return;
       if (!confirm('最終確認：この操作は取り消せません。本当にすべて削除しますか？')) return;
-      await dbReplaceAll({ circles: [], corporate: [], maps: {} });
+      await dbReplaceAll({ circles: [], corporate: [], maps: {}, archives: [] });
       await loadAllFromDB();
       renderAll();
       showToast('すべてのデータを初期化しました');
@@ -3941,6 +4615,10 @@
     registerSW();
     try {
       await loadAllFromDB();
+      const archivedCount = await runAutoArchive();
+      if (archivedCount > 0) {
+        showToast(`日程終了した ${archivedCount}サークルを自動でアーカイブ化しました`, 3800);
+      }
     } catch (err) {
       console.error('IndexedDB load error:', err);
       showToast('データ読み込みエラー（プライベートブラウズでは保存できない場合があります）', 4000);
