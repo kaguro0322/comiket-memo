@@ -318,6 +318,74 @@
     return Boolean(entry && (entry.isErrand || (entry.requester && String(entry.requester).trim())));
   }
 
+  function circleSpaceKey(c) {
+    if (!c) return '';
+    const sp = normalizeHalfWidth(String(c.space || '')).replace(/[-ー－\s]/g, '').toLowerCase();
+    if (!sp) return '';
+    return `${c.day || ''}|${c.hall || ''}|${sp}`;
+  }
+
+  function extractItemOwnerTag(itemName) {
+    const s = String(itemName || '').trim();
+    const m = s.match(/^【([^】]+)】/);
+    if (m) return m[1].trim();
+    if (/^ありじー分/.test(s)) return 'ありじー';
+    if (/^吉江さん分/.test(s)) return '吉江さん';
+    return '';
+  }
+
+  function getCircleRequesters(c) {
+    const set = new Set();
+    if (c && c.requester) {
+      for (const part of String(c.requester).split(/[/／・,、]+/)) {
+        const t = part.trim();
+        if (t && t !== '自分') set.add(t);
+      }
+    }
+    for (const it of (c && c.items) || []) {
+      const tag = extractItemOwnerTag(it.name);
+      if (tag && tag !== '自分') set.add(tag);
+    }
+    return Array.from(set);
+  }
+
+  function hasOwnItems(c) {
+    return Boolean(c) && !isErrandEntry(c);
+  }
+
+  function hasErrandItems(c) {
+    return isErrandEntry(c) || getCircleRequesters(c).length > 0;
+  }
+
+  function isMixedOverlapEntry(c) {
+    return hasOwnItems(c) && hasErrandItems(c);
+  }
+
+  function getOverlapPeopleCount(c) {
+    if (!c) return 1;
+    const reqs = getCircleRequesters(c);
+    const total = (hasOwnItems(c) ? 1 : 0) + reqs.length;
+    if (total >= 2) return total;
+    const m = String(c.name || '').match(/【(?:★被り)?計(\d+)人分】/);
+    return m ? parseInt(m[1], 10) : 1;
+  }
+
+  function renderOverlapBadge(c) {
+    const n = getOverlapPeopleCount(c);
+    if (n < 2) return '';
+    return `<span class="overlap-badge" title="複数人の希望を1カードに統合済み">★計${n}人分</span>`;
+  }
+
+  function formatWishNameHtml(name) {
+    const raw = String(name || '（無題）');
+    const m = raw.match(/^【([^】]+)】\s*(.*)$/);
+    if (!m) return esc(raw);
+    const tag = m[1].trim();
+    const rest = m[2] || '';
+    const cls = tag === '自分' ? 'wish-owner-tag is-mine' : 'wish-owner-tag is-errand';
+    return `<span class="${cls}">${esc(tag)}</span> ${esc(rest)}`;
+  }
+
   function getErrandLabel(entry) {
     if (!isErrandEntry(entry)) return '';
     const r = String(entry.requester || '').trim();
@@ -334,6 +402,7 @@
     const names = new Set();
     for (const c of state.circles) {
       if (isErrandEntry(c) && c.requester && c.requester.trim()) names.add(c.requester.trim());
+      for (const r of getCircleRequesters(c)) names.add(r);
     }
     for (const cp of state.corporate) {
       if (isErrandEntry(cp) && cp.requester && cp.requester.trim()) names.add(cp.requester.trim());
@@ -1123,10 +1192,15 @@
   function getFilteredCircles() {
     const f = state.filters;
     const list = state.circles.filter((c) => {
-      const err = isErrandEntry(c);
-      if (f.owner === 'mine' && err) return false;
-      if (f.owner === 'errand' && !err) return false;
-      if (f.owner === 'errand' && f.requester !== 'all' && String(c.requester || '').trim() !== f.requester) return false;
+      const hasOwn = hasOwnItems(c);
+      const hasErr = hasErrandItems(c);
+      if (f.owner === 'mine' && !hasOwn) return false;
+      if (f.owner === 'errand' && !hasErr) return false;
+      if (f.owner === 'errand' && f.requester !== 'all') {
+        const reqRaw = String(c.requester || '').trim();
+        const reqs = getCircleRequesters(c);
+        if (reqRaw !== f.requester && !reqs.includes(f.requester)) return false;
+      }
       if (f.day !== 'all' && c.day !== f.day) return false;
       if (f.hall !== 'all') {
         if (GROUP_HALLS[f.hall]) {
@@ -1252,8 +1326,8 @@
       let hasMine = false;
 
       for (const { circle } of info.entries) {
-        if (isErrandEntry(circle)) hasErrand = true;
-        else hasMine = true;
+        if (hasErrandItems(circle)) hasErrand = true;
+        if (hasOwnItems(circle)) hasMine = true;
         const r = PRIO_ORDER[circle.prio] ?? 3;
         if (r < bestRank) {
           bestRank = r;
@@ -1343,9 +1417,21 @@
   function collectAllItems() {
     const all = [];
     for (const c of state.circles) {
-      const err = isErrandEntry(c);
-      const req = err ? getErrandRequesterKey(c) : '';
-      for (const it of c.items || []) all.push({ ...it, source: 'circle', day: c.day || '未設定', isErrand: err, requester: req });
+      const cardErr = isErrandEntry(c);
+      const cardReq = cardErr ? getErrandRequesterKey(c) : '';
+      for (const it of c.items || []) {
+        const tag = extractItemOwnerTag(it.name);
+        let itemErr = cardErr;
+        let itemReq = cardReq;
+        if (tag === '自分') {
+          itemErr = false;
+          itemReq = '';
+        } else if (tag) {
+          itemErr = true;
+          itemReq = tag;
+        }
+        all.push({ ...it, source: 'circle', day: c.day || '未設定', isErrand: itemErr, requester: itemReq });
+      }
     }
     for (const cp of state.corporate) {
       const err = isErrandEntry(cp);
@@ -1394,7 +1480,7 @@
             aria-label="${isChecked ? '未購入に戻す' : '購入済みにする'}">✓</button>
           <div class="wish-main">
             <span class="wish-prio prio-${esc(it.prio || 'B')}">${esc(it.prio || 'B')}</span>
-            <span class="wish-name">${esc(it.name || '（無題）')}</span>
+            <span class="wish-name">${formatWishNameHtml(it.name)}</span>
             <span class="wish-price">${yen(price)}</span>
           </div>
           <select class="status-select status-${esc(st)}"
@@ -1450,8 +1536,8 @@
   /* ==================== レンダリング：サークルタブ ==================== */
   function renderCirclesTab() {
     populateRequesterDatalist();
-    const mineCnt = state.circles.filter((c) => !isErrandEntry(c)).length;
-    const errCnt = state.circles.length - mineCnt;
+    const mineCnt = state.circles.filter((c) => hasOwnItems(c)).length;
+    const errCnt = state.circles.filter((c) => hasErrandItems(c)).length;
     document.querySelectorAll('#circle-owner-seg .seg-btn').forEach((btn) => {
       const o = btn.dataset.owner;
       btn.classList.toggle('active', o === state.filters.owner);
@@ -1517,9 +1603,10 @@
       const errBadge = isErrandEntry(c)
         ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(c))}</span>`
         : '';
+      const overlapBadge = renderOverlapBadge(c);
 
       return `
-        <article class="entry-card prio-border-${esc(c.prio || 'B')} ${isErrandEntry(c) ? 'is-errand-card' : ''}">
+        <article class="entry-card prio-border-${esc(c.prio || 'B')} ${isErrandEntry(c) ? 'is-errand-card' : ''} ${getOverlapPeopleCount(c) >= 2 ? 'is-overlap-card' : ''}">
           <div class="entry-top">
             ${c.cut
               ? `<div class="cut-thumb" data-action="open-cut-lightbox" data-circle-id="${esc(c.id)}" title="サークルカットを拡大"><img src="${esc(c.cut)}" alt="サークルカット" loading="lazy"></div>`
@@ -1529,6 +1616,7 @@
               <div class="entry-badges">
                 <span class="num-pill" title="マップ連動番号">${isErrandEntry(c) ? `使${num}` : `#${num}`}</span>
                 <span class="prio-badge prio-${esc(c.prio || 'B')}">${esc(c.prio || 'B')}</span>
+                ${overlapBadge}
                 ${errBadge}
                 <span class="meta-pill">${esc(c.day || '')}</span>
                 <span class="meta-pill space-pill">${esc(c.hall || '')} ${esc(c.space || '')}</span>
@@ -1633,9 +1721,8 @@
     if (f.source === 'all' || f.source === 'circle') {
       const circlesSorted = [...state.circles]
         .filter((c) => {
-          const err = isErrandEntry(c);
-          if (f.owner === 'mine' && err) return false;
-          if (f.owner === 'errand' && !err) return false;
+          if (f.owner === 'mine' && !hasOwnItems(c)) return false;
+          if (f.owner === 'errand' && !hasErrandItems(c)) return false;
           if (f.day !== 'all' && c.day !== f.day) return false;
           if (f.hall !== 'all') {
             if (GROUP_HALLS[f.hall]) {
@@ -1681,7 +1768,7 @@
                 aria-label="${isChecked ? '未購入に戻す' : '購入済みにする'}">✓</button>
               <div class="wish-main">
                 <span class="wish-prio prio-${esc(it.prio || 'B')}">${esc(it.prio || 'B')}</span>
-                <span class="wish-name">${esc(it.name || '（無題）')}</span>
+                <span class="wish-name">${formatWishNameHtml(it.name)}</span>
                 <span class="wish-price">${yen(it.price)}</span>
               </div>
               <select class="status-select status-${esc(st)}"
@@ -1703,6 +1790,7 @@
           <div class="cl-group-card">
             <div class="cl-group-head">
               <span class="prio-badge prio-${esc(c.prio || 'B')}" style="min-width:19px;height:19px;font-size:11px;">${esc(c.prio || 'B')}</span>
+              ${renderOverlapBadge(c)}
               ${isErrandEntry(c) ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(c))}</span>` : ''}
               <span class="cl-group-space">${esc(c.day)} ${esc(c.hall)} ${esc(c.space)}</span>
               <span class="cl-group-name">${esc(c.name)}</span>
@@ -1755,7 +1843,7 @@
                 aria-label="${isChecked ? '未購入に戻す' : '購入済みにする'}">✓</button>
               <div class="wish-main">
                 <span class="wish-prio prio-${esc(it.prio || 'B')}">${esc(it.prio || 'B')}</span>
-                <span class="wish-name">${esc(it.name || '（無題）')}</span>
+                <span class="wish-name">${formatWishNameHtml(it.name)}</span>
                 <span class="wish-price">${yen(it.price)}</span>
               </div>
               <select class="status-select status-${esc(st)}"
@@ -2634,6 +2722,7 @@
       const melonHref = safeUrl(c.melonurl);
       const unpCount = (c.items || []).filter((it) => it.status === 'unpurchased').length;
       const errBadge = isErrandEntry(c) ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(c))}</span>` : '';
+      const overlapBadge = renderOverlapBadge(c);
       return `
         <div class="seat-detail-block" style="padding-bottom:10px;border-bottom:1px solid var(--border);margin-bottom:10px;">
           <div class="entry-top">
@@ -2642,6 +2731,7 @@
               <div class="entry-badges">
                 <span class="num-pill">${isErrandEntry(c) ? `使${num}` : `#${num}`}</span>
                 <span class="prio-badge prio-${esc(c.prio || 'B')}">${esc(c.prio || 'B')}</span>
+                ${overlapBadge}
                 ${errBadge}
                 <span class="meta-pill">${esc(c.day)}</span>
                 <span class="meta-pill space-pill">${esc(c.hall)} ${esc(c.space)}</span>
@@ -3213,7 +3303,150 @@
       await dbPut('corporate', cp);
     }
     await loadAllFromDB();
+    await consolidateSameSpaceCircles({ silent: true });
     renderAll();
+  }
+
+  /* ==================== 同一スペース被りの自動1カード統合 ==================== */
+  async function consolidateSameSpaceCircles({ silent = false } = {}) {
+    const groups = new Map();
+    for (const c of state.circles) {
+      const k = circleSpaceKey(c);
+      if (!k) continue;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(c);
+    }
+
+    let mergedSpaces = 0;
+    const toDeleteIds = [];
+
+    for (const entries of groups.values()) {
+      if (entries.length < 2) continue;
+
+      // 自分用カードを優先して主カードにする（元のID・お品書き画像・カット・Xリンクを完全保持）
+      const sorted = [...entries].sort((a, b) => {
+        const ae = isErrandEntry(a) ? 1 : 0;
+        const be = isErrandEntry(b) ? 1 : 0;
+        if (ae !== be) return ae - be;
+        const am = (a.menus ? a.menus.length : 0) + (a.cut ? 1 : 0);
+        const bm = (b.menus ? b.menus.length : 0) + (b.cut ? 1 : 0);
+        return bm - am;
+      });
+
+      const primary = { ...sorted[0], items: [...(sorted[0].items || [])], menus: [...(sorted[0].menus || [])] };
+      const others = sorted.slice(1);
+      const primaryIsMine = !isErrandEntry(primary);
+
+      // 1. 主カード側の品名表記を整える（自分用と被りがある場合は【自分】を先頭に統一）
+      const hasAnyErrand = sorted.some((e) => hasErrandItems(e));
+      if (primaryIsMine && hasAnyErrand) {
+        primary.items = primary.items.map((it) => {
+          const cleanNm = String(it.name || '')
+            .replace(/\s*（自分分[^）]*）/g, '')
+            .trim();
+          const tag = extractItemOwnerTag(cleanNm);
+          if (tag) {
+            // 既に【...】付きならそのまま（ありじー分→【ありじー】も正規化）
+            if (/^【/.test(cleanNm)) return { ...it, name: cleanNm };
+            const rest = cleanNm.replace(/^(ありじー分|吉江さん分)\s*/, '').replace(/\s*※(?:自分分と被り|2人被り)/g, '').trim();
+            return { ...it, name: `【${tag}】${rest.startsWith('×') ? rest : `×1 ${rest}`}`.trim() };
+          }
+          const withQty = /×\d/.test(cleanNm) ? cleanNm : `${cleanNm} ×1`;
+          return { ...it, name: `【自分】${withQty}` };
+        });
+      }
+
+      // 既に主カードに入っている依頼者タグを記録（重複追加を防ぐ）
+      const existingReqTags = new Set();
+      for (const it of primary.items) {
+        const tag = extractItemOwnerTag(it.name);
+        if (tag && tag !== '自分') existingReqTags.add(tag);
+      }
+
+      let bestRank = PRIO_ORDER[primary.prio] ?? 3;
+      const reqSet = new Set(getCircleRequesters(primary));
+
+      for (const sec of others) {
+        if (!primary.cut && sec.cut) primary.cut = sec.cut;
+        if (!primary.xurl && sec.xurl) primary.xurl = sec.xurl;
+        if (!primary.melonurl && sec.melonurl) primary.melonurl = sec.melonurl;
+        if (!primary.author && sec.author) primary.author = sec.author;
+        if (!primary.seat && sec.seat) { primary.seat = sec.seat; primary.pin = sec.pin; }
+        for (const m of sec.menus || []) {
+          if (m && !primary.menus.includes(m)) primary.menus.push(m);
+        }
+        const sr = PRIO_ORDER[sec.prio] ?? 3;
+        if (sr < bestRank) { bestRank = sr; primary.prio = sec.prio; }
+
+        for (const r of getCircleRequesters(sec)) reqSet.add(r);
+
+        const secReqs = getCircleRequesters(sec);
+        const fallbackTag = isErrandEntry(sec) ? (secReqs[0] || String(sec.requester || 'お使い').trim()) : '自分';
+        for (const it of sec.items || []) {
+          const cleanNm = String(it.name || '')
+            .replace(/\s*※(?:自分分と被り|2人被り)/g, '')
+            .trim();
+          const tag = extractItemOwnerTag(cleanNm) || fallbackTag;
+          if (tag && tag !== '自分' && existingReqTags.has(tag)) continue;
+          if (tag && tag !== '自分') existingReqTags.add(tag);
+          let formatted = cleanNm;
+          if (!/^【/.test(formatted)) {
+            const rest = formatted.replace(/^(ありじー分|吉江さん分)\s*/, '').trim();
+            formatted = `【${tag}】${/×\d/.test(rest) ? rest : `×1 ${rest}`}`.trim();
+          }
+          if (!primary.items.some((x) => x.name === formatted)) {
+            primary.items.push({ ...it, name: formatted });
+          }
+        }
+        toDeleteIds.push(sec.id);
+      }
+
+      // 合計人数とサークル名・メモをスッキリ統一
+      const people = [];
+      if (primaryIsMine) people.push('自分');
+      for (const r of reqSet) if (!people.includes(r)) people.push(r);
+      const totalPeople = Math.max(2, people.length);
+      const baseName = String(primary.name || '').replace(/【(?:★被り)?計\d+人分】/g, '').trim();
+      primary.name = `${baseName}【計${totalPeople}人分】`;
+
+      if (!primaryIsMine && reqSet.size) {
+        primary.requester = Array.from(reqSet).join('/');
+      }
+
+      const firstOwn = primary.items.find((it) => extractItemOwnerTag(it.name) === '自分');
+      const firstLabel = firstOwn
+        ? String(firstOwn.name).replace(/^【自分】\s*/, '').replace(/\s*×\d+.*$/, '').trim()
+        : '';
+      const summaryLine = firstLabel
+        ? `★計${totalPeople}人分（${people.join('＋')}） 同じ「${firstLabel}」なら最大${totalPeople}部`
+        : `★計${totalPeople}人分（${people.join('＋')}） 同じ本なら最大${totalPeople}部`;
+
+      // 過去の冗長な被りメモを整理して1行サマリーに統一
+      const cleanedOldMemo = String(primary.memo || '')
+        .split(/\r?\n/)
+        .filter((line) => !/^【★被り|^★計\d+人分|^・(自分|ありじー|吉江さん)：|^→\s*同じ/.test(line.trim()))
+        .join('\n')
+        .trim();
+      primary.memo = cleanedOldMemo ? `${summaryLine}\n${cleanedOldMemo}` : summaryLine;
+
+      await dbPut('circles', primary);
+      mergedSpaces++;
+    }
+
+    for (const delId of toDeleteIds) {
+      await dbDelete('circles', delId);
+    }
+
+    if (mergedSpaces > 0) {
+      await loadAllFromDB();
+      if (!silent) {
+        renderAll();
+        showToast(`同じスペースの被り ${mergedSpaces}件を1カードにまとめました！`, 4000);
+      }
+    } else if (!silent) {
+      showToast('分割されている被りサークルはありませんでした');
+    }
+    return mergedSpaces;
   }
 
   /* ==================== QRコード移行（移行元マルチQR表示 ⇄ 移行先カメラ読取） ==================== */
@@ -5047,6 +5280,8 @@
     $('btn-export-json').addEventListener('click', () => handleExportJSON({ lite: false }));
     $('btn-export-lite-json').addEventListener('click', () => handleExportJSON({ lite: true }));
     $('btn-recompress-images').addEventListener('click', handleRecompressImages);
+    const consolidateBtn = $('btn-consolidate-overlaps');
+    if (consolidateBtn) consolidateBtn.addEventListener('click', () => consolidateSameSpaceCircles({ silent: false }));
     $('input-import-json').addEventListener('change', (e) => {
       const file = e.target.files[0];
       e.target.value = '';
@@ -5103,8 +5338,11 @@
     registerSW();
     try {
       await loadAllFromDB();
+      const mergedCount = await consolidateSameSpaceCircles({ silent: true });
       const archivedCount = await runAutoArchive();
-      if (archivedCount > 0) {
+      if (mergedCount > 0) {
+        showToast(`同じスペースの被り ${mergedCount}件を1カードに自動統合しました`, 4200);
+      } else if (archivedCount > 0) {
         showToast(`日程終了した ${archivedCount}サークルを自動でアーカイブ化しました`, 3800);
       }
     } catch (err) {

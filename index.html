@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.10.1">
+  <link rel="stylesheet" href="./style.css?v=2.11.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.10.1</span>
+          <span class="brand-badge">C109 v2.11</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -424,6 +424,9 @@
             </label>
             <button id="btn-recompress-images" type="button" class="btn-secondary btn-sm">
               保存済み画像を再圧縮して容量をスリム化
+            </button>
+            <button id="btn-consolidate-overlaps" type="button" class="btn-secondary btn-sm">
+              🔗 同じスペースの被りを1カードにまとめる
             </button>
           </div>
           <p class="help-text">※ JSONが大きすぎる場合は「再圧縮してスリム化」または上の「QRコード移行」「軽量JSON」をご利用ください。</p>
@@ -937,9 +940,9 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./libs/qrcode.min.js?v=2.10.1"></script>
-  <script src="./libs/jsQR.min.js?v=2.10.1"></script>
-  <script src="./maps/c109-mapdata.js?v=2.10.1"></script>
-  <script src="./app.js?v=2.10.1"></script>
+  <script src="./libs/qrcode.min.js?v=2.11.0"></script>
+  <script src="./libs/jsQR.min.js?v=2.11.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.11.0"></script>
+  <script src="./app.js?v=2.11.0"></script>
 </body>
 </html>
