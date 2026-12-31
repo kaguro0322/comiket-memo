@@ -1528,18 +1528,18 @@ button, input, select, textarea {
   stroke: #1d4ed8;
   stroke-width: 5;
 }
-.cm-svg .cm-desk.seat-prio-S { fill: #dc2626; stroke: #7f1d1d; stroke-width: 4; }
-.cm-svg .cm-desk.seat-prio-A { fill: #f97316; stroke: #9a3412; stroke-width: 4; }
-.cm-svg .cm-desk.seat-prio-B { fill: #10b981; stroke: #065f46; stroke-width: 4; }
-.cm-svg .cm-desk.seat-prio-C { fill: #64748b; stroke: #1e293b; stroke-width: 4; }
+.cm-svg .cm-desk.seat-prio-S { fill: #dc2626; stroke: #7f1d1d; stroke-width: 2.5; }
+.cm-svg .cm-desk.seat-prio-A { fill: #f97316; stroke: #9a3412; stroke-width: 2.5; }
+.cm-svg .cm-desk.seat-prio-B { fill: #10b981; stroke: #065f46; stroke-width: 2.5; }
+.cm-svg .cm-desk.seat-prio-C { fill: #64748b; stroke: #1e293b; stroke-width: 2.5; }
 .cm-svg .cm-desk.seat-errand {
   fill: url(#cm-errand-pat);
   stroke: #581c87;
-  stroke-width: 5;
+  stroke-width: 2.5;
 }
 .cm-svg .cm-desk.seat-mixed {
-  stroke: #9333ea;
-  stroke-width: 6;
+  stroke: #7e22ce;
+  stroke-width: 3.5;
 }
 .cm-svg .cm-desk.seat-done {
   fill-opacity: 0.42;
@@ -1573,8 +1573,8 @@ button, input, select, textarea {
 .cm-svg .cm-seat-halo.seat-done { stroke-opacity: 0.2; }
 .cm-svg .cm-seat-halo.is-focused {
   stroke: #2563eb;
-  stroke-width: 18;
-  stroke-opacity: 0.85;
+  stroke-width: 8;
+  stroke-opacity: 0.9;
 }
 .cm-svg .cm-seat-hit {
   fill: transparent;
@@ -1587,6 +1587,18 @@ button, input, select, textarea {
   text-anchor: middle;
   dominant-baseline: central;
   pointer-events: none;
+}
+.cm-svg .cm-desk-num.is-hidden {
+  opacity: 0;
+}
+.cm-svg .cm-desk-num.is-on-colored {
+  fill: #ffffff;
+  font-weight: 700;
+  opacity: 0.95;
+  paint-order: stroke;
+  stroke: #0f172a;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
 }
 .cm-svg .cm-corp-booth {
   fill: #eef2ff;
@@ -1605,14 +1617,17 @@ button, input, select, textarea {
 .cm-svg .cm-seat-label {
   fill: #ffffff;
   font-family: system-ui, -apple-system, sans-serif;
-  font-weight: 900;
+  font-weight: 700;
   text-anchor: middle;
   dominant-baseline: central;
   paint-order: stroke;
   stroke: #0f172a;
-  stroke-width: 7;
+  stroke-width: 1.8;
   stroke-linejoin: round;
   pointer-events: none;
+}
+.cm-svg .cm-seat-label.seat-done {
+  opacity: 0.55;
 }
 .cm-svg .cm-blk {
   fill: #0f172a;
@@ -1622,7 +1637,7 @@ button, input, select, textarea {
   dominant-baseline: central;
   paint-order: stroke;
   stroke: #ffffff;
-  stroke-width: 13;
+  stroke-width: 10;
   stroke-linejoin: round;
   pointer-events: none;
 }

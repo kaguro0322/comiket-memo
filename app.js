@@ -77,6 +77,7 @@
     archiveDayFilter: 'all',
     activeMapGroup: '東1-3',
     activeZoneId: 'all',
+    mapShowLabels: true, // true: 控えめ席内番号 / false: 番号OFF（席色＋スペース番号のみ）
     focusedSeatKey: null,
     selectedEmptyDesk: null, // { group, block, num, hall }
     imgMapZoom: 1,
@@ -689,7 +690,9 @@
     let curVb = [0, 0, 1000, 1000];
     let svgEl = null;
     let deskRects = new Map(); // "block:num" -> SVGRectElement
+    let deskNumEls = new Map(); // "block:num" -> SVGTextElement
     let highlightLayer = null;
+    let hitLayer = null;
     let paintedKeys = new Set();
 
     // Pointer / touch gesture state
@@ -798,7 +801,9 @@
         containerEl.innerHTML = '';
         svgEl = null;
         deskRects.clear();
+        deskNumEls.clear();
         highlightLayer = null;
+        hitLayer = null;
         currentGroup = null;
         return false;
       }
@@ -844,26 +849,30 @@
       // Desk space numbers (& short exhibitor names for corporate booths!)
       parts.push('<g class="cm-nums">');
       for (const d of data.desks) {
-        const [x, y, w, h, , num, , corpName] = d;
+        const [x, y, w, h, blk, num, , corpName] = d;
         const cx = x + w / 2;
         const cy = y + h / 2;
+        const keyAttr = `data-key="${esc(blk)}:${num}"`;
         if (data.isCorporate) {
           const numFs = Math.max(13, Math.min(w * 0.27, h * 0.36, 30)).toFixed(1);
           const showName = corpName && w >= 80 && h >= 58;
           if (showName) {
             const nameFs = Math.max(11, Math.min(w * 0.13, h * 0.22, 22)).toFixed(1);
             const maxChars = Math.max(4, Math.floor(w / (Number(nameFs) * 1.05)));
-            parts.push(`<text class="cm-desk-num" x="${cx.toFixed(1)}" y="${(cy - h * 0.18).toFixed(1)}" font-size="${numFs}">${num}</text>`);
+            parts.push(`<text class="cm-desk-num" ${keyAttr} x="${cx.toFixed(1)}" y="${(cy - h * 0.18).toFixed(1)}" font-size="${numFs}">${num}</text>`);
             parts.push(`<text class="cm-corp-name" x="${cx.toFixed(1)}" y="${(cy + h * 0.20).toFixed(1)}" font-size="${nameFs}">${esc(shortenCorpLabel(corpName, maxChars))}</text>`);
           } else {
-            parts.push(`<text class="cm-desk-num" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${numFs}">${num}</text>`);
+            parts.push(`<text class="cm-desk-num" ${keyAttr} x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${numFs}">${num}</text>`);
           }
         } else {
-          const fs = Math.max(9, Math.min(w, h) * 0.42).toFixed(1);
-          parts.push(`<text class="cm-desk-num" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${fs}">${num}</text>`);
+          const fs = Math.max(8, Math.min(w * 0.44, h * 0.34, 15)).toFixed(1);
+          parts.push(`<text class="cm-desk-num" ${keyAttr} x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${fs}">${num}</text>`);
         }
       }
       parts.push('</g>');
+
+      // Dynamic colored-seat focus rings & compact in-desk labels (rendered below block letters so blocks stay readable)
+      parts.push('<g class="cm-highlights"></g>');
 
       // Restrooms
       if (data.wc && data.wc.length) {
@@ -874,46 +883,53 @@
         }).join('') + '</g>');
       }
 
-      // Block letters
+      // Block letters (always on top of desk highlights so block names stay crisp)
       parts.push('<g class="cm-blocks">' + data.lab.map(([x, y, sz, text]) =>
         `<text class="cm-blk" x="${x}" y="${y}" font-size="${sz}">${esc(text)}</text>`
       ).join('') + '</g>');
 
-      // Dynamic colored-seat halos, expanded hit targets & sequence number badges
-      parts.push('<g class="cm-highlights"></g>');
+      // Invisible tap targets on top of everything
+      parts.push('<g class="cm-hits"></g>');
       parts.push('</svg>');
 
       containerEl.innerHTML = parts.join('');
       svgEl = containerEl.querySelector('svg');
       highlightLayer = svgEl.querySelector('.cm-highlights');
+      hitLayer = svgEl.querySelector('.cm-hits');
 
+      deskRects.clear();
+      deskNumEls.clear();
       svgEl.querySelectorAll('.cm-desk').forEach((el) => {
         deskRects.set(`${el.dataset.block}:${el.dataset.num}`, el);
+      });
+      svgEl.querySelectorAll('.cm-desk-num[data-key]').forEach((el) => {
+        deskNumEls.set(el.dataset.key, el);
       });
 
       if (onZoomChange) onZoomChange(getZoomPercent());
       return true;
     }
 
-    function updateSeats(seatEntriesMap, { selectedKey = null, focusedKey = null } = {}) {
+    function updateSeats(seatEntriesMap, { selectedKey = null, focusedKey = null, showLabels = true } = {}) {
       if (!svgEl || !highlightLayer) return;
 
-      // Reset previously painted desks
+      // Reset previously painted desks & base desk numbers
       for (const k of paintedKeys) {
         const rect = deskRects.get(k);
         if (rect) {
           rect.classList.remove('seat-prio-S', 'seat-prio-A', 'seat-prio-B', 'seat-prio-C', 'seat-errand', 'seat-mixed', 'seat-done', 'seat-selected');
         }
+        const numEl = deskNumEls.get(k);
+        if (numEl) numEl.classList.remove('is-hidden', 'is-on-colored');
       }
       paintedKeys.clear();
 
       const overlayParts = [];
+      const hitParts = [];
       const data = window.C109_MAP_DATA && window.C109_MAP_DATA[currentGroup];
-      const baseScale = data ? Math.min(data.vb[2], data.vb[3]) : 3000;
-      const badgeFs = Math.round(baseScale * 0.017);
-      const hitPad = Math.round(baseScale * 0.022);
+      const isCorp = Boolean(data && data.isCorporate);
 
-      // Paint registered circle seats (自分=優先度カラー / お使い=紫ストライプ＋破線枠で一目で区別)
+      // Paint registered circle seats (自分=優先度カラー / お使い=紫ストライプで一目で区別、文字被りゼロ)
       for (const [key, info] of seatEntriesMap.entries()) {
         const rect = deskRects.get(key);
         if (!rect) continue;
@@ -932,26 +948,36 @@
         const cy = y + h / 2;
         const isFocused = focusedKey === key;
 
-        // Visible halo ring (お使い席は紫の破線リングで遠目にも一発区別!)
-        const haloPad = isFocused ? 14 : (info.hasErrand ? 10 : 7);
-        const haloCls = info.hasErrand
-          ? `cm-seat-halo is-errand${info.allDone ? ' seat-done' : ''}${isFocused ? ' is-focused' : ''}`
-          : `cm-seat-halo prio-${prio}${info.allDone ? ' seat-done' : ''}${isFocused ? ' is-focused' : ''}`;
-        overlayParts.push(
-          `<rect class="${haloCls}" ` +
-          `x="${(x - haloPad).toFixed(1)}" y="${(y - haloPad).toFixed(1)}" ` +
-          `width="${(w + haloPad * 2).toFixed(1)}" height="${(h + haloPad * 2).toFixed(1)}" rx="6"/>`
-        );
-
-        // Crisp sequence number right over the colored seat (お使いは「使N」)
-        if (info.label) {
+        // フォーカス中の席だけ強調リングを表示（通常席は枠をはみ出させずスッキリ見やすく）
+        if (isFocused) {
+          const haloPad = isCorp ? 10 : 6;
           overlayParts.push(
-            `<text class="cm-seat-label${info.onlyErrand ? ' is-errand' : ''}" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${badgeFs}">${esc(info.label)}</text>`
+            `<rect class="cm-seat-halo is-focused" ` +
+            `x="${(x - haloPad).toFixed(1)}" y="${(y - haloPad).toFixed(1)}" ` +
+            `width="${(w + haloPad * 2).toFixed(1)}" height="${(h + haloPad * 2).toFixed(1)}" rx="5"/>`
           );
         }
 
-        // Expanded invisible tap target so tapping colored seats on iPhone is effortless
-        overlayParts.push(
+        const numEl = deskNumEls.get(key);
+        if (showLabels && info.label) {
+          // 席サイズ内に収まる控えめなフォントサイズを自動計算（隣席との文字被りを完全防止）
+          if (numEl) numEl.classList.add('is-hidden');
+          const lblStr = String(info.label);
+          const charUnits = Math.max(1, lblStr.length * 0.66);
+          const fitFs = isCorp
+            ? Math.max(11, Math.min((w * 0.82) / charUnits, h * 0.34, 24))
+            : Math.max(7.5, Math.min((w * 0.88) / charUnits, h * 0.40, 15));
+          overlayParts.push(
+            `<text class="cm-seat-label${info.onlyErrand ? ' is-errand' : ''}${info.allDone ? ' seat-done' : ''}" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${fitFs.toFixed(1)}">${esc(lblStr)}</text>`
+          );
+        } else if (numEl) {
+          // 番号非表示モード時は元の机番号だけを白字でスッキリ表示
+          numEl.classList.add('is-on-colored');
+        }
+
+        // タップ判定領域（隣席を誤タップしない控えめなマージン）
+        const hitPad = Math.min(Math.min(w, h) * 0.22, isCorp ? 10 : 6);
+        hitParts.push(
           `<rect class="cm-seat-hit" data-block="${esc(blk)}" data-num="${num}" ` +
           `x="${(x - hitPad).toFixed(1)}" y="${(y - hitPad).toFixed(1)}" ` +
           `width="${(w + hitPad * 2).toFixed(1)}" height="${(h + hitPad * 2).toFixed(1)}"/>`
@@ -967,13 +993,14 @@
         if (desk) {
           const [x, y, w, h] = desk;
           overlayParts.push(
-            `<rect class="cm-seat-halo is-focused" x="${(x - 14).toFixed(1)}" y="${(y - 14).toFixed(1)}" ` +
-            `width="${(w + 28).toFixed(1)}" height="${(h + 28).toFixed(1)}" rx="8"/>`
+            `<rect class="cm-seat-halo is-focused" x="${(x - 8).toFixed(1)}" y="${(y - 8).toFixed(1)}" ` +
+            `width="${(w + 16).toFixed(1)}" height="${(h + 16).toFixed(1)}" rx="6"/>`
           );
         }
       }
 
       highlightLayer.innerHTML = overlayParts.join('');
+      if (hitLayer) hitLayer.innerHTML = hitParts.join('');
     }
 
     function focusOnDesks(desks, padRatio = 0.25) {
@@ -1986,7 +2013,12 @@
         state.activeZoneId = 'all';
         mainMapViewer.resetView();
       }
-      mainMapViewer.updateSeats(seatMap, { focusedKey: state.focusedSeatKey });
+      mainMapViewer.updateSeats(seatMap, { focusedKey: state.focusedSeatKey, showLabels: state.mapShowLabels });
+      const lblBtn = $('btn-map-toggle-labels');
+      if (lblBtn) {
+        lblBtn.textContent = state.mapShowLabels ? '番号: 控えめ' : '番号: 非表示';
+        lblBtn.classList.toggle('active', state.mapShowLabels);
+      }
       $('map-zoom-label').textContent = `${mainMapViewer.getZoomPercent()}%`;
 
       const totalCountInArea = Array.from(seatMap.values()).reduce((s, v) => s + v.entries.length, 0);
@@ -2897,24 +2929,24 @@
     }
     parts.push('</g>');
 
-    // Block labels
-    parts.push('<g>' + data.lab.map(([x, y, sz, text]) =>
-      `<text x="${x}" y="${y}" font-size="${sz}" font-weight="900" fill="#0f172a" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#ffffff" stroke-width="12" stroke-linejoin="round">${esc(text)}</text>`
-    ).join('') + '</g>');
-
-    // Colored seat halos & matching sequence numbers (1, 2, 3...)
+    // Compact in-desk sequence numbers (no spilling halos so 200+ seats stay crystal clear)
     parts.push('<g>');
     for (const info of seatMap.values()) {
       const [x, y, w, h] = info.desk;
-      const col = PRIO_COLORS[info.topPrio] || PRIO_COLORS.B;
       const cx = x + w / 2;
       const cy = y + h / 2;
-      const haloStroke = info.hasErrand ? '#9333ea' : col.fill;
-      const dashAttr = info.hasErrand ? ' stroke-dasharray="14 8"' : '';
-      parts.push(`<rect x="${(x - 10).toFixed(1)}" y="${(y - 10).toFixed(1)}" width="${(w + 20).toFixed(1)}" height="${(h + 20).toFixed(1)}" rx="6" fill="none" stroke="${haloStroke}" stroke-width="${info.hasErrand ? 10 : 8}"${dashAttr} stroke-opacity="0.7"/>`);
-      parts.push(`<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${badgeFs}" font-weight="900" fill="${info.onlyErrand ? '#fef08a' : '#ffffff'}" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="${info.onlyErrand ? '#581c87' : '#0f172a'}" stroke-width="8" stroke-linejoin="round">${esc(info.label)}</text>`);
+      const lblStr = String(info.label || '');
+      const charUnits = Math.max(1, lblStr.length * 0.66);
+      const fitFs = data.isCorporate
+        ? Math.max(11, Math.min((w * 0.82) / charUnits, h * 0.34, 24))
+        : Math.max(7.5, Math.min((w * 0.88) / charUnits, h * 0.40, 15));
+      parts.push(`<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${fitFs.toFixed(1)}" font-weight="700" fill="${info.onlyErrand ? '#fef08a' : '#ffffff'}" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="${info.onlyErrand ? '#581c87' : '#0f172a'}" stroke-width="2" stroke-linejoin="round">${esc(lblStr)}</text>`);
     }
     parts.push('</g>');
+    // Block labels on top so block letters stay readable
+    parts.push('<g>' + data.lab.map(([x, y, sz, text]) =>
+      `<text x="${x}" y="${y}" font-size="${sz}" font-weight="900" fill="#0f172a" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#ffffff" stroke-width="10" stroke-linejoin="round">${esc(text)}</text>`
+    ).join('') + '</g>');
     parts.push('</svg>');
     return parts.join('');
   }
@@ -4730,6 +4762,15 @@
       renderDataTab();
       showToast(`${group} をデータ表示に戻しました`);
     });
+
+    const toggleLblBtn = $('btn-map-toggle-labels');
+    if (toggleLblBtn) {
+      toggleLblBtn.addEventListener('click', () => {
+        state.mapShowLabels = !state.mapShowLabels;
+        renderMapTab();
+        showToast(state.mapShowLabels ? 'マップ番号：控えめ表示' : 'マップ番号：非表示（色＋机番号のみ）');
+      });
+    }
 
     // グローバルイベント委譲
     document.addEventListener('click', async (e) => {
