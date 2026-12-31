@@ -524,10 +524,36 @@
   }
 
   /* ==================== 日付超過 自動アーカイブ（お品書き・チェックリスト・サークル名・Xリンクのみ保持） ==================== */
-  function getTodayLocalYMD() {
-    const d = new Date();
+  function toLocalYMD(dateInput) {
+    const d = dateInput ? new Date(dateInput) : new Date();
+    if (Number.isNaN(d.getTime())) return '';
     const pad = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function getTodayLocalYMD() {
+    return toLocalYMD(new Date());
+  }
+
+  function isCorpAllPurchased(cp) {
+    const items = (cp && cp.items) || [];
+    return items.length > 0 && !hasUnpurchased(items) && items.some((it) => it.status === 'purchased');
+  }
+
+  function syncCorpPurchasedAt(cp) {
+    if (!cp) return false;
+    if (isCorpAllPurchased(cp)) {
+      if (!cp.purchasedAt) {
+        cp.purchasedAt = new Date().toISOString();
+        return true;
+      }
+      return false;
+    }
+    if (cp.purchasedAt) {
+      delete cp.purchasedAt;
+      return true;
+    }
+    return false;
   }
 
   function isAutoArchiveEnabled() {
@@ -535,16 +561,37 @@
     catch { return true; }
   }
 
-  function toArchiveRecord(c) {
+  function toArchiveRecord(entry, kind = 'circle') {
+    if (kind === 'corporate') {
+      return {
+        id: entry.id || newId('ar'),
+        entryType: 'corporate',
+        day: '企業',
+        boothNo: entry.boothNo || '',
+        archivedAt: new Date().toISOString(),
+        name: entry.booth ? `No.${entry.boothNo || '-'} ${entry.booth}` : '（無題企業）',
+        xurl: entry.url || '',
+        menus: Array.isArray(entry.menus) ? [...entry.menus] : [],
+        items: Array.isArray(entry.items)
+          ? entry.items.map((it) => ({
+              name: it.name || '',
+              price: Math.max(0, Number(it.price) || 0),
+              prio: it.prio || 'B',
+              status: it.status || 'unpurchased'
+            }))
+          : []
+      };
+    }
     return {
-      id: c.id || newId('ar'),
-      day: c.day || '1日目',
+      id: entry.id || newId('ar'),
+      entryType: 'circle',
+      day: entry.day || '1日目',
       archivedAt: new Date().toISOString(),
-      name: c.name || '（無題サークル）',
-      xurl: c.xurl || '',
-      menus: Array.isArray(c.menus) ? [...c.menus] : [],
-      items: Array.isArray(c.items)
-        ? c.items.map((it) => ({
+      name: entry.name || '（無題サークル）',
+      xurl: entry.xurl || '',
+      menus: Array.isArray(entry.menus) ? [...entry.menus] : [],
+      items: Array.isArray(entry.items)
+        ? entry.items.map((it) => ({
             name: it.name || '',
             price: Math.max(0, Number(it.price) || 0),
             prio: it.prio || 'B',
@@ -555,21 +602,46 @@
   }
 
   async function runAutoArchive({ force = false } = {}) {
+    // 既存の購入済み企業ブースに購入日時（purchasedAt）を自動記録（未記録のものに今日をセット）
+    let corpStamped = false;
+    for (const cp of state.corporate) {
+      if (syncCorpPurchasedAt(cp)) {
+        await dbPut('corporate', cp);
+        corpStamped = true;
+      }
+    }
+
     if (!force && !isAutoArchiveEnabled()) return 0;
     const today = getTodayLocalYMD();
-    const expired = state.circles.filter((c) => {
+    const nowMs = Date.now();
+
+    const expiredCircles = state.circles.filter((c) => {
       const eventDate = DAY_DATES[c.day];
       return eventDate && today > eventDate;
     });
-    if (!expired.length) return 0;
 
-    for (const c of expired) {
-      const ar = toArchiveRecord(c);
+    // 企業ブース：すべて購入済みになってから1日経過（翌日以降または24時間経過）でアーカイブ
+    const expiredCorps = state.corporate.filter((cp) => {
+      if (!isCorpAllPurchased(cp) || !cp.purchasedAt) return false;
+      const purchasedYMD = toLocalYMD(cp.purchasedAt);
+      const elapsedMs = nowMs - Date.parse(cp.purchasedAt);
+      return (purchasedYMD && today > purchasedYMD) || elapsedMs >= 24 * 60 * 60 * 1000;
+    });
+
+    if (!expiredCircles.length && !expiredCorps.length) return 0;
+
+    for (const c of expiredCircles) {
+      const ar = toArchiveRecord(c, 'circle');
       await dbPut('archives', ar);
       await dbDelete('circles', c.id);
     }
+    for (const cp of expiredCorps) {
+      const ar = toArchiveRecord(cp, 'corporate');
+      await dbPut('archives', ar);
+      await dbDelete('corporate', cp.id);
+    }
     await loadAllFromDB();
-    return expired.length;
+    return expiredCircles.length + expiredCorps.length;
   }
 
   function renderArchiveModal() {
@@ -577,35 +649,37 @@
     document.querySelectorAll('#archive-day-seg .seg-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.day === dayF);
     });
+    const ARCHIVE_ORDER = ['1日目', '2日目', '3日目', '企業'];
     const list = state.archives
       .filter((a) => dayF === 'all' || a.day === dayF)
       .sort((a, b) => {
-        const da = DAY_ORDER.indexOf(a.day);
-        const db = DAY_ORDER.indexOf(b.day);
+        const da = ARCHIVE_ORDER.indexOf(a.day);
+        const db = ARCHIVE_ORDER.indexOf(b.day);
         if (da !== db) return (da === -1 ? 99 : da) - (db === -1 ? 99 : db);
         return String(a.name || '').localeCompare(String(b.name || ''), 'ja');
       });
 
     const box = $('archive-list');
     if (!list.length) {
-      box.innerHTML = `<div class="empty-card"><p>${state.archives.length ? '選択した日程のアーカイブはありません。' : 'まだアーカイブされたサークルはありません（参加日を過ぎたサークルが自動で整理されます）。'}</p></div>`;
+      box.innerHTML = `<div class="empty-card"><p>${state.archives.length ? '選択した区分のアーカイブはありません。' : 'まだアーカイブはありません（参加日を過ぎたサークル、購入済みから1日経過した企業ブースが自動で整理されます）。'}</p></div>`;
       return;
     }
 
     box.innerHTML = list.map((ar) => {
       const xHref = safeUrl(ar.xurl);
+      const isCorp = ar.entryType === 'corporate' || ar.day === '企業';
       return `
         <article class="entry-card archive-card">
           <div class="entry-info">
             <div class="entry-badges">
-              <span class="meta-pill">${esc(ar.day || '')}</span>
+              <span class="meta-pill">${isCorp ? '🏢 企業' : esc(ar.day || '')}</span>
               <span class="meta-pill">アーカイブ済</span>
             </div>
             <div class="entry-title-row">
               <h3 class="entry-name">${esc(ar.name)}</h3>
               <button type="button" class="btn-text btn-xs" style="color:var(--danger);" data-action="delete-archive" data-archive-id="${esc(ar.id)}">削除</button>
             </div>
-            ${xHref ? `<div class="entry-links"><a class="ext-link link-x" href="${esc(xHref)}" target="_blank" rel="noopener noreferrer">𝕏 (Twitter) ↗</a></div>` : ''}
+            ${xHref ? `<div class="entry-links"><a class="ext-link ${isCorp ? '' : 'link-x'}" href="${esc(xHref)}" target="_blank" rel="noopener noreferrer">${isCorp ? '🔗 公式 / X ↗' : '𝕏 (Twitter) ↗'}</a></div>` : ''}
           </div>
           ${renderMenusStrip('archive', ar.id, ar.menus)}
           ${renderWishlistHtml('archive', ar.id, ar.items)}
@@ -948,6 +1022,29 @@
         const cy = y + h / 2;
         const isFocused = focusedKey === key;
 
+        // 同一机で a と b に自分用とお使いが混在する場合は、半分ずつ色分けして両方ひと目で分かるように描画
+        if (!isCorp && info.splitHalves) {
+          const { a: halfA, b: halfB } = info.splitHalves;
+          const fillFor = (half) => half.isErrand ? 'url(#cm-errand-pat)' : ((PRIO_COLORS[half.prio] || PRIO_COLORS.B).fill);
+          const strokeFor = (half) => half.isErrand ? '#581c87' : ((PRIO_COLORS[half.prio] || PRIO_COLORS.B).stroke);
+          const opFor = (half) => half.done ? ' fill-opacity="0.45"' : '';
+          if (h >= w) {
+            const hh = h / 2;
+            overlayParts.push(
+              `<rect class="cm-half-rect" x="${x}" y="${y}" width="${w}" height="${hh.toFixed(1)}" fill="${fillFor(halfA)}" stroke="${strokeFor(halfA)}" stroke-width="1.8"${opFor(halfA)}/>` +
+              `<rect class="cm-half-rect" x="${x}" y="${(y + hh).toFixed(1)}" width="${w}" height="${hh.toFixed(1)}" fill="${fillFor(halfB)}" stroke="${strokeFor(halfB)}" stroke-width="1.8"${opFor(halfB)}/>` +
+              `<line class="cm-half-divider" x1="${x}" y1="${(y + hh).toFixed(1)}" x2="${(x + w).toFixed(1)}" y2="${(y + hh).toFixed(1)}"/>`
+            );
+          } else {
+            const hw = w / 2;
+            overlayParts.push(
+              `<rect class="cm-half-rect" x="${x}" y="${y}" width="${hw.toFixed(1)}" height="${h}" fill="${fillFor(halfA)}" stroke="${strokeFor(halfA)}" stroke-width="1.8"${opFor(halfA)}/>` +
+              `<rect class="cm-half-rect" x="${(x + hw).toFixed(1)}" y="${y}" width="${hw.toFixed(1)}" height="${h}" fill="${fillFor(halfB)}" stroke="${strokeFor(halfB)}" stroke-width="1.8"${opFor(halfB)}/>` +
+              `<line class="cm-half-divider" x1="${(x + hw).toFixed(1)}" y1="${y}" x2="${(x + hw).toFixed(1)}" y2="${(y + h).toFixed(1)}"/>`
+            );
+          }
+        }
+
         // フォーカス中の席だけ強調リングを表示（通常席は枠をはみ出させずスッキリ見やすく）
         if (isFocused) {
           const haloPad = isCorp ? 10 : 6;
@@ -972,7 +1069,13 @@
           );
         } else if (numEl) {
           // 番号非表示モード時は元の机番号だけを白字でスッキリ表示
-          numEl.classList.add('is-on-colored');
+          if (!isCorp && info.splitHalves) {
+            numEl.classList.add('is-hidden');
+            const fs = Math.max(8, Math.min(w * 0.44, h * 0.34, 15)).toFixed(1);
+            overlayParts.push(`<text class="cm-desk-num is-on-colored" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-size="${fs}">${num}</text>`);
+          } else {
+            numEl.classList.add('is-on-colored');
+          }
         }
 
         // タップ判定領域（隣席を誤タップしない控えめなマージン）
@@ -1345,16 +1448,31 @@
     });
 
     for (const info of map.values()) {
+      // 同一机に複数サークル（a/b）がある場合、自分用を先頭に並べる（見落とし防止）
+      info.entries.sort((ea, eb) => {
+        const am = hasOwnItems(ea.circle) ? 0 : 1;
+        const bm = hasOwnItems(eb.circle) ? 0 : 1;
+        if (am !== bm) return am - bm;
+        const ap = PRIO_ORDER[ea.circle.prio] ?? 3;
+        const bp = PRIO_ORDER[eb.circle.prio] ?? 3;
+        if (ap !== bp) return ap - bp;
+        return compareSpace(ea.circle, eb.circle);
+      });
+
       let bestRank = 9;
       let topPrio = 'C';
       let anyRemaining = false;
       let anyItems = false;
       let hasErrand = false;
       let hasMine = false;
+      let sideA = null;
+      let sideB = null;
 
-      for (const { circle } of info.entries) {
+      for (const entry of info.entries) {
+        const { circle } = entry;
+        const isMine = hasOwnItems(circle);
         if (hasErrandItems(circle)) hasErrand = true;
-        if (hasOwnItems(circle)) hasMine = true;
+        if (isMine) hasMine = true;
         const r = PRIO_ORDER[circle.prio] ?? 3;
         if (r < bestRank) {
           bestRank = r;
@@ -1364,11 +1482,36 @@
           anyItems = true;
           if (hasUnpurchased(circle.items)) anyRemaining = true;
         }
+        const spNorm = normalizeHalfWidth(String(circle.space || '')).toLowerCase();
+        const isAb = /ab$/.test(spNorm);
+        const isA = !isAb && /a$/.test(spNorm);
+        const isB = !isAb && /b$/.test(spNorm);
+        if (isA && !sideA) sideA = circle;
+        else if (isB && !sideB) sideB = circle;
       }
       info.topPrio = topPrio;
       info.hasErrand = hasErrand;
       info.onlyErrand = hasErrand && !hasMine;
       info.allDone = anyItems && !anyRemaining;
+
+      // aとbが別サークルで「片方が自分・片方がお使い」の場合は机を2分割色塗りする
+      if (sideA && sideB && hasOwnItems(sideA) !== hasOwnItems(sideB)) {
+        info.splitHalves = {
+          a: {
+            isErrand: !hasOwnItems(sideA),
+            prio: sideA.prio || 'B',
+            done: (sideA.items || []).length > 0 && !hasUnpurchased(sideA.items)
+          },
+          b: {
+            isErrand: !hasOwnItems(sideB),
+            prio: sideB.prio || 'B',
+            done: (sideB.items || []).length > 0 && !hasUnpurchased(sideB.items)
+          }
+        };
+      } else {
+        info.splitHalves = null;
+      }
+
       const fmtNum = (e) => (isErrandEntry(e.circle) ? `使${e.num}` : String(e.num));
       info.label = info.entries.length === 1
         ? fmtNum(info.entries[0])
@@ -1700,6 +1843,9 @@
       const errBadge = isErrandEntry(cp)
         ? `<span class="errand-badge">🤝 ${esc(getErrandLabel(cp))}</span>`
         : '';
+      const archBadge = (isCorpAllPurchased(cp) && cp.purchasedAt && isAutoArchiveEnabled())
+        ? `<span class="meta-pill" title="購入済みから1日経過すると自動でアーカイブへ移動します">📦 翌日アーカイブ予定</span>`
+        : '';
       return `
         <article class="entry-card corp-card ${isErrandEntry(cp) ? 'is-errand-card' : ''}">
           <div class="entry-info">
@@ -1708,6 +1854,7 @@
               ${errBadge}
               <span class="meta-pill space-pill">No.${esc(cp.boothNo || '-')}</span>
               ${mapBadge}
+              ${archBadge}
             </div>
             <div class="entry-title-row">
               <h3 class="entry-name">${esc(cp.booth)}</h3>
@@ -2749,7 +2896,11 @@
     if (!entries || !entries.length) return;
     $('pin-detail-title').textContent = titleText || `#${entries[0].num} ${entries[0].circle.hall} ${entries[0].circle.space}`;
 
-    $('pin-detail-body').innerHTML = entries.map(({ circle: c, num }) => {
+    const multiBanner = entries.length >= 2
+      ? `<div class="seat-multi-banner">この机に <strong>${entries.length}サークル</strong> あります（${entries.map(({ circle: c }) => `${esc(c.space)} ${esc(c.name)}`).join(' ／ ')}）</div>`
+      : '';
+
+    $('pin-detail-body').innerHTML = multiBanner + entries.map(({ circle: c, num }) => {
       const xHref = safeUrl(c.xurl);
       const melonHref = safeUrl(c.melonurl);
       const unpCount = (c.items || []).filter((it) => it.status === 'unpurchased').length;
@@ -2840,6 +2991,7 @@
     if (!entry || !entry.items || !entry.items[itemIdx]) return;
 
     entry.items[itemIdx].status = newStatus;
+    if (entryType === 'corporate') syncCorpPurchasedAt(entry);
     await dbPut(store, entry);
 
     if (entryType === 'archive') {
@@ -2916,7 +3068,24 @@
         const col = PRIO_COLORS[info.topPrio] || PRIO_COLORS.B;
         const fill = info.onlyErrand ? 'url(#cm-print-errand-pat)' : col.fill;
         const stroke = info.hasErrand ? '#581c87' : col.stroke;
-        parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${data.isCorporate ? 6 : 0}" fill="${fill}" stroke="${stroke}" stroke-width="${info.hasErrand ? 5 : 4}"/>`);
+        if (!data.isCorporate && info.splitHalves) {
+          const { a: halfA, b: halfB } = info.splitHalves;
+          const fillFor = (half) => half.isErrand ? 'url(#cm-print-errand-pat)' : ((PRIO_COLORS[half.prio] || PRIO_COLORS.B).fill);
+          const strokeFor = (half) => half.isErrand ? '#581c87' : ((PRIO_COLORS[half.prio] || PRIO_COLORS.B).stroke);
+          if (h >= w) {
+            const hh = h / 2;
+            parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${hh.toFixed(1)}" fill="${fillFor(halfA)}" stroke="${strokeFor(halfA)}" stroke-width="2.5"/>`);
+            parts.push(`<rect x="${x}" y="${(y + hh).toFixed(1)}" width="${w}" height="${hh.toFixed(1)}" fill="${fillFor(halfB)}" stroke="${strokeFor(halfB)}" stroke-width="2.5"/>`);
+            parts.push(`<line x1="${x}" y1="${(y + hh).toFixed(1)}" x2="${(x + w).toFixed(1)}" y2="${(y + hh).toFixed(1)}" stroke="#ffffff" stroke-width="2"/>`);
+          } else {
+            const hw = w / 2;
+            parts.push(`<rect x="${x}" y="${y}" width="${hw.toFixed(1)}" height="${h}" fill="${fillFor(halfA)}" stroke="${strokeFor(halfA)}" stroke-width="2.5"/>`);
+            parts.push(`<rect x="${(x + hw).toFixed(1)}" y="${y}" width="${hw.toFixed(1)}" height="${h}" fill="${fillFor(halfB)}" stroke="${strokeFor(halfB)}" stroke-width="2.5"/>`);
+            parts.push(`<line x1="${(x + hw).toFixed(1)}" y1="${y}" x2="${(x + hw).toFixed(1)}" y2="${(y + h).toFixed(1)}" stroke="#ffffff" stroke-width="2"/>`);
+          }
+        } else {
+          parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${data.isCorporate ? 6 : 0}" fill="${fill}" stroke="${stroke}" stroke-width="${info.hasErrand ? 3.5 : 3}"/>`);
+        }
       } else if (data.isCorporate) {
         parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="#eef2ff" stroke="#6366f1" stroke-width="2.5"/>`);
         const numFs = Math.max(12, Math.min(w * 0.25, h * 0.34, 26)).toFixed(1);
@@ -4442,7 +4611,7 @@
           if (hit && hit.entries.length) {
             $('map-desk-bar').classList.add('hidden');
             state.focusedSeatKey = key;
-            mainMapViewer.updateSeats(seatMap, { focusedKey: key });
+            mainMapViewer.updateSeats(seatMap, { focusedKey: key, showLabels: state.mapShowLabels });
             const corpName = desk[7] || hit.entries[0].corp.booth;
             openCorpDetailModal(hit.entries, `${desk[8] || group} No.${num} ${corpName}`, key);
           } else {
@@ -4464,7 +4633,7 @@
         if (hit && hit.entries.length) {
           $('map-desk-bar').classList.add('hidden');
           state.focusedSeatKey = key;
-          mainMapViewer.updateSeats(seatMap, { focusedKey: key });
+          mainMapViewer.updateSeats(seatMap, { focusedKey: key, showLabels: state.mapShowLabels });
           const title = `${group} ${formatSpaceNum(block, num)}（${hit.entries.length}サークル）`;
           openSeatDetailModal(hit.entries, title, key);
         } else {
@@ -4851,6 +5020,7 @@
           if (it.status === 'unpurchased') { it.status = 'purchased'; changed++; }
         });
         if (changed > 0) {
+          if (entryType === 'corporate') syncCorpPurchasedAt(entry);
           await dbPut(store, entry);
           renderAll();
           const pm = $('modal-pin-detail');
@@ -4910,15 +5080,22 @@
             if (isCorp) openCorpDetailModal(hit.entries, title, seatKey);
             else openSeatDetailModal(hit.entries, title, seatKey);
           } else {
-            const firstObj = isCorp ? hit.entries[0].corp : hit.entries[0].circle;
-            const rem = (firstObj.items || []).reduce((s, it) => s + (it.status === 'unpurchased' ? (Number(it.price) || 0) : 0), 0);
-            const menuCnt = firstObj.menus ? firstObj.menus.length : 0;
+            const clickedId = actionEl.dataset.circleId;
+            const orderedEntries = (!isCorp && clickedId)
+              ? [...hit.entries].sort((a, b) => (a.circle.id === clickedId ? -1 : b.circle.id === clickedId ? 1 : 0))
+              : hit.entries;
+            const firstObj = isCorp ? orderedEntries[0].corp : orderedEntries[0].circle;
+            const allObjs = orderedEntries.map((e) => (isCorp ? e.corp : e.circle));
+            const rem = allObjs.reduce((sum, obj) => sum + (obj.items || []).reduce((s, it) => s + (it.status === 'unpurchased' ? (Number(it.price) || 0) : 0), 0), 0);
+            const menuCnt = allObjs.reduce((sum, obj) => sum + (obj.menus ? obj.menus.length : 0), 0);
             const firstItemName = (firstObj.items || []).find((it) => it.status === 'unpurchased')?.name || (firstObj.items?.[0]?.name || '');
-            state.selectedEmptyDesk = { openDetail: true, isCorporate: isCorp, entries: hit.entries, title, seatKey };
+            state.selectedEmptyDesk = { openDetail: true, isCorporate: isCorp, entries: orderedEntries, title, seatKey };
             $('map-desk-bar-label').textContent = isCorp
               ? `No.${hit.num} ${firstObj.booth}`
-              : `${firstObj.hall} ${firstObj.space} ${firstObj.name}`;
-            $('map-desk-bar-sub').textContent = `残り ${yen(rem)} ／ お品書き${menuCnt}枚${firstItemName ? ` ／ ${firstItemName}` : ''}`;
+              : allObjs.length > 1
+                ? `${allObjs.map((o) => `${o.space} ${o.name}`).join(' ／ ')}`
+                : `${firstObj.hall} ${firstObj.space} ${firstObj.name}`;
+            $('map-desk-bar-sub').textContent = `${allObjs.length > 1 ? `同机${allObjs.length}サークル ／ ` : ''}残り ${yen(rem)} ／ お品書き${menuCnt}枚${firstItemName ? ` ／ ${firstItemName}` : ''}`;
             $('btn-desk-add-circle').textContent = 'お品書き・買うもの';
             $('map-desk-bar').classList.remove('hidden');
           }
@@ -5222,6 +5399,7 @@
       e.preventDefault();
       const id = $('cp-id').value || newId('cp');
       const isErrand = Boolean($('cp-is-errand').checked);
+      const prevCorp = state.corporate.find((cp) => cp.id === id);
       const corpObj = {
         id,
         booth: $('cp-booth').value.trim(),
@@ -5231,8 +5409,10 @@
         requester: isErrand ? $('cp-requester').value.trim() : '',
         menus: [...editDraft.corpMenus],
         memo: $('cp-memo').value.trim(),
-        items: readItemEditorRows($('cp-items-container'))
+        items: readItemEditorRows($('cp-items-container')),
+        purchasedAt: prevCorp && prevCorp.purchasedAt ? prevCorp.purchasedAt : undefined
       };
+      syncCorpPurchasedAt(corpObj);
 
       await dbPut('corporate', corpObj);
       const idx = state.corporate.findIndex((cp) => cp.id === id);
@@ -5312,9 +5492,9 @@
       const moved = await runAutoArchive({ force: true });
       if (moved > 0) {
         renderAll();
-        showToast(`過ぎた日程の ${moved}サークルをアーカイブ化しました`);
+        showToast(`${moved}件（日程終了サークル・購入翌日以降の企業）をアーカイブ化しました`);
       } else {
-        showToast('アーカイブ対象（日付超過）のサークルはありません');
+        showToast('アーカイブ対象（日程超過サークル・購入翌日以降の企業）はありません');
       }
     });
 

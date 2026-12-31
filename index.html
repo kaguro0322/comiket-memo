@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.11.1">
+  <link rel="stylesheet" href="./style.css?v=2.12.0">
 </head>
 <body>
   <!-- アプリ本体（印刷時は非表示） -->
@@ -21,7 +21,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="app-brand">
-          <span class="brand-badge">C109 v2.11.1</span>
+          <span class="brand-badge">C109 v2.12</span>
           <h1 class="brand-title">コミケ買い物メモ</h1>
         </div>
         <div class="header-meta">
@@ -391,7 +391,7 @@
 
         <div class="panel-card">
           <h3 class="panel-title">自動アーカイブ（終了した日程の整理）</h3>
-          <p class="help-text" style="margin:0 0 9px;">該当の参加日（1日目:12/29、2日目:12/30、3日目:12/31）を超えたサークルは自動でアーカイブ化され、<strong>お品書き画像・チェックリスト・サークル名・Xリンクのみ</strong>を保持して動作を軽く保ちます。</p>
+          <p class="help-text" style="margin:0 0 9px;">参加日を超えたサークル、および<strong>購入済みから1日経過した企業ブース</strong>を自動でアーカイブ化し、お品書き画像・チェックリスト・名称・リンクのみを保持して動作を軽く保ちます。</p>
           <div class="archive-controls-row">
             <label class="cl-hide-done-toggle">
               <input type="checkbox" id="toggle-auto-archive" checked>
@@ -903,6 +903,7 @@
           <button type="button" class="seg-btn" data-day="1日目">1日目</button>
           <button type="button" class="seg-btn" data-day="2日目">2日目</button>
           <button type="button" class="seg-btn" data-day="3日目">3日目</button>
+          <button type="button" class="seg-btn" data-day="企業">企業</button>
         </div>
         <div id="archive-list" class="card-list"></div>
       </div>
@@ -941,9 +942,9 @@
   <!-- ==================== PDF出力・印刷専用コンテナ ==================== -->
   <div id="print-area" class="print-only" aria-hidden="true"></div>
 
-  <script src="./libs/qrcode.min.js?v=2.11.1"></script>
-  <script src="./libs/jsQR.min.js?v=2.11.1"></script>
-  <script src="./maps/c109-mapdata.js?v=2.11.1"></script>
-  <script src="./app.js?v=2.11.1"></script>
+  <script src="./libs/qrcode.min.js?v=2.12.0"></script>
+  <script src="./libs/jsQR.min.js?v=2.12.0"></script>
+  <script src="./maps/c109-mapdata.js?v=2.12.0"></script>
+  <script src="./app.js?v=2.12.0"></script>
 </body>
 </html>

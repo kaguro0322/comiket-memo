@@ -1,17 +1,17 @@
-const CACHE_NAME = 'comiket-memo-v2.11.1';
+const CACHE_NAME = 'comiket-memo-v2.12.0';
 
 const PRECACHE_ASSETS = [
   './',
   './index.html',
-  './style.css?v=2.11.1',
-  './app.js?v=2.11.1',
+  './style.css?v=2.12.0',
+  './app.js?v=2.12.0',
   './manifest.json',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
-  './libs/qrcode.min.js?v=2.11.1',
-  './libs/jsQR.min.js?v=2.11.1',
-  './maps/c109-mapdata.js?v=2.11.1'
+  './libs/qrcode.min.js?v=2.12.0',
+  './libs/jsQR.min.js?v=2.12.0',
+  './maps/c109-mapdata.js?v=2.12.0'
 ];
 
 self.addEventListener('install', (event) => {

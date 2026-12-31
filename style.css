@@ -1580,6 +1580,24 @@ button, input, select, textarea {
   fill: transparent;
   cursor: pointer;
 }
+.cm-svg .cm-half-rect {
+  pointer-events: none;
+}
+.cm-svg .cm-half-divider {
+  stroke: #ffffff;
+  stroke-width: 1.8;
+  pointer-events: none;
+}
+.seat-multi-banner {
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 12px;
+  line-height: 1.45;
+}
 .cm-svg .cm-desk-num {
   fill: #64748b;
   font-family: system-ui, -apple-system, sans-serif;
