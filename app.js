@@ -3439,14 +3439,23 @@
       const mObj = parsed.maps && typeof parsed.maps === 'object' ? parsed.maps : {};
 
       if (parsed.partial || parsed.lite) {
+        const replaceCircles = Boolean(parsed.replaceCircles);
         const okMerge = confirm(
-          `${parsed.lite ? '軽量JSON（画像なし）' : '共有データ'}を読み込みますか？\n\n` +
-          `サークル: ${cList.length}件 / 企業: ${cpList.length}件\n` +
-          `※既存データへ追加・更新（マージ）され、この端末の画像データは保持されます。`
+          replaceCircles
+            ? `最新リスト（軽量JSON・画像保持）を適用しますか？\n\n` +
+              `サークル: ${cList.length}件 / 企業: ${cpList.length}件\n` +
+              `※旧リストの不要なお使いデータは自動整理され、この端末に保存済みのお品書き画像・サークルカット・企業データはそのまま保持されます。`
+            : `${parsed.lite ? '軽量JSON（画像なし）' : '共有データ'}を読み込みますか？\n\n` +
+              `サークル: ${cList.length}件 / 企業: ${cpList.length}件\n` +
+              `※既存データへ追加・更新（マージ）され、この端末の画像データは保持されます。`
         );
         if (!okMerge) return;
-        await mergeImportedData(cList, cpList, { preserveExistingImages: true });
-        showToast(`データをマージしました（サークル${cList.length}件・企業${cpList.length}件）`);
+        await mergeImportedData(cList, cpList, { preserveExistingImages: true, replaceCircles });
+        showToast(
+          replaceCircles
+            ? `最新リストを適用しました（全${cList.length}サークル・既存画像保持）`
+            : `データをマージしました（サークル${cList.length}件・企業${cpList.length}件）`
+        );
         return;
       }
 
@@ -3466,15 +3475,24 @@
     }
   }
 
-  async function mergeImportedData(circlesToAdd, corpsToAdd, { preserveExistingImages = true } = {}) {
+  async function mergeImportedData(circlesToAdd, corpsToAdd, { preserveExistingImages = true, replaceCircles = false } = {}) {
     const circleSig = (c) =>
       `${isErrandEntry(c) ? `E:${String(c.requester || '').trim()}` : 'M'}|${c.day}|${c.hall}|${normalizeHalfWidth(c.space)}|${c.name}`;
     const existingById = new Map(state.circles.map((c) => [c.id, c]));
     const existingBySig = new Map(state.circles.map((c) => [circleSig(c), c]));
+    const existingBySpace = new Map();
+    for (const ec of state.circles) {
+      const sk = circleSpaceKey(ec);
+      if (sk && (!existingBySpace.has(sk) || (ec.cut || (ec.menus && ec.menus.length)))) {
+        existingBySpace.set(sk, ec);
+      }
+    }
 
+    const keptCircleIds = new Set();
     for (const rawC of circlesToAdd || []) {
       const sig = circleSig(rawC);
-      const match = existingById.get(rawC.id) || existingBySig.get(sig);
+      const sk = circleSpaceKey(rawC);
+      const match = existingById.get(rawC.id) || existingBySig.get(sig) || (replaceCircles && sk ? existingBySpace.get(sk) : null);
       const c = { ...rawC, id: (match && match.id) || rawC.id || newId('c') };
       if (preserveExistingImages && match) {
         if (!c.cut && match.cut) c.cut = match.cut;
@@ -3488,6 +3506,15 @@
         }
       }
       await dbPut('circles', c);
+      keptCircleIds.add(c.id);
+    }
+
+    if (replaceCircles) {
+      for (const oldC of state.circles) {
+        if (!keptCircleIds.has(oldC.id)) {
+          await dbDelete('circles', oldC.id);
+        }
+      }
     }
 
     const corpSig = (cp) =>
